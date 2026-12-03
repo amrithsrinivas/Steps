@@ -1,0 +1,116 @@
+use crate::design::{ActuatorDesign, MaterialPreset, validate_design};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TorqueSpeedPoint {
+    pub output_rpm: f32,
+    pub cont_torque_nm: f32,
+    pub peak_torque_nm: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerformanceSummary {
+    pub gear_ratio: f32,
+    pub gearbox_efficiency: f32,
+    pub kt_motor_nm_per_a: f32,
+    pub kt_output_nm_per_a: f32,
+    pub cont_output_torque_nm: f32,
+    pub peak_output_torque_nm: f32,
+    pub no_load_output_rpm: f32,
+    pub no_load_output_rad_s: f32,
+    pub cont_copper_loss_w: f32,
+    pub steady_state_temp_c: f32,
+    pub lewis_bending_stress_mpa: f32,
+    pub tooth_safety_factor: f32,
+    pub torque_speed_curve: Vec<TorqueSpeedPoint>,
+}
+
+/// Compute analytical electromechanical, gear stress, and thermal steady-state metrics.
+pub fn analyze_performance(design: &ActuatorDesign, ambient_temp_c: f32) -> PerformanceSummary {
+    let report = validate_design(design);
+    let g = &design.gearbox;
+    let m = &design.motor;
+    let ratio = report.dims.gear_ratio;
+
+    // Planetary mesh efficiency estimate (friction coefficient depends on material pair)
+    let mu = match design.gear_material {
+        MaterialPreset::Steel4140 | MaterialPreset::Aluminum7075 => 0.045,
+        MaterialPreset::CarbonNylonPA12 => 0.075,
+        MaterialPreset::Petg => 0.095,
+    };
+    let zs = g.sun_teeth.max(6) as f32;
+    let zp = g.planet_teeth.max(6) as f32;
+    let zr = g.ring_teeth.max(12) as f32;
+    let loss_sun_planet = mu * std::f32::consts::PI * (1.0 / zs + 1.0 / zp);
+    let loss_planet_ring = mu * std::f32::consts::PI * (1.0 / zp - 1.0 / zr).max(0.01);
+    let efficiency = (1.0 - (loss_sun_planet + loss_planet_ring) * (zr / (zs + zr)) * 1.35)
+        .clamp(0.65, 0.97);
+
+    let kt_motor = m.kt_nm_per_a();
+    let kt_output = kt_motor * ratio * efficiency;
+    let cont_output_torque_nm = m.cont_current_a * kt_output;
+    let peak_output_torque_nm = m.peak_current_a * kt_output;
+
+    let no_load_motor_rpm = m.kv_rpm_per_v * m.bus_voltage_v;
+    let no_load_output_rpm = no_load_motor_rpm / ratio;
+    let no_load_output_rad_s = no_load_output_rpm * std::f32::consts::TAU / 60.0;
+
+    // Copper loss P_cu = 1.5 * I_q^2 * R_ph
+    let cont_copper_loss_w = 1.5 * m.cont_current_a * m.cont_current_a * m.phase_resistance_ohm;
+    let steady_state_temp_c = ambient_temp_c + cont_copper_loss_w * m.thermal_resistance_c_per_w;
+
+    // Lewis tooth bending stress on sun gear at peak motor torque
+    // Y ~ 0.154 - 0.912 / Z_eff (20-deg full depth)
+    let z_eff = (zs + 2.0 * g.profile_shift_sun).max(10.0);
+    let lewis_y = (0.154 - 0.912 / z_eff).max(0.06) * std::f32::consts::PI;
+    let peak_motor_torque_nm = m.peak_current_a * kt_motor;
+    let r_sun_m = (report.dims.sun_pitch_dia_mm * 0.5e-3).max(0.002);
+    let tangential_total_n = peak_motor_torque_nm / r_sun_m;
+    // Load sharing factor across planets (0.80 for >= 3 planets)
+    let eff_planets = if g.num_planets <= 1 {
+        1.0
+    } else {
+        g.num_planets as f32 * 0.80
+    };
+    let ft_per_planet_n = tangential_total_n / eff_planets;
+    // sigma_b (MPa) = F_t (N) / (b (mm) * m (mm) * Y)
+    let lewis_bending_stress_mpa =
+        ft_per_planet_n / (g.face_width_mm.max(1.0) * g.module_mm.max(0.1) * lewis_y);
+    let tooth_safety_factor =
+        (design.gear_material.allowable_bending_mpa() / lewis_bending_stress_mpa.max(0.1)).min(99.0);
+
+    // Torque-speed envelope (48 samples from 0 -> no_load_output_rpm)
+    let r_ll = m.line_resistance_ohm().max(0.01);
+    let ke = m.ke_v_per_rad_s();
+    let samples = 48;
+    let mut torque_speed_curve = Vec::with_capacity(samples + 1);
+    for k in 0..=samples {
+        let frac = k as f32 / samples as f32;
+        let out_rpm = no_load_output_rpm * frac;
+        let motor_omega = (out_rpm * ratio) * std::f32::consts::TAU / 60.0;
+        let v_avail = (m.bus_voltage_v - ke * motor_omega).max(0.0);
+        let i_vlim = v_avail / r_ll;
+        let i_cont = m.cont_current_a.min(i_vlim);
+        let i_peak = m.peak_current_a.min(i_vlim);
+        torque_speed_curve.push(TorqueSpeedPoint {
+            output_rpm: out_rpm,
+            cont_torque_nm: i_cont * kt_output,
+            peak_torque_nm: i_peak * kt_output,
+        });
+    }
+
+    PerformanceSummary {
+        gear_ratio: ratio,
+        gearbox_efficiency: efficiency,
+        kt_motor_nm_per_a: kt_motor,
+        kt_output_nm_per_a: kt_output,
+        cont_output_torque_nm,
+        peak_output_torque_nm,
+        no_load_output_rpm,
+        no_load_output_rad_s,
+        cont_copper_loss_w,
+        steady_state_temp_c,
+        lewis_bending_stress_mpa,
+        tooth_safety_factor,
+        torque_speed_curve,
+    }
+}

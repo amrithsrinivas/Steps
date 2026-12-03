@@ -1,0 +1,203 @@
+use std::collections::HashMap;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use glam::{Vec3, Vec3A};
+
+/// Indexed triangle mesh in millimeter CAD coordinates (Z-up, right-handed, outward CCW faces).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub indices: Vec<[u32; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshDiagnostics {
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub signed_volume_mm3: f64,
+    pub bounds_min_mm: [f32; 3],
+    pub bounds_max_mm: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeshError {
+    EmptyMesh,
+    NonFiniteVertex(usize),
+    OutOfBoundsIndex { tri: usize, index: u32 },
+    DegenerateTriangle(usize),
+    NonManifoldOrOpenEdge { a: u32, b: u32, count: usize },
+    MissingOppositeHalfEdge { a: u32, b: u32 },
+    InvertedWinding { signed_volume_mm3_x1000: i64 },
+}
+
+impl TriMesh {
+    pub fn new(positions: Vec<[f32; 3]>, indices: Vec<[u32; 3]>) -> Self {
+        Self { positions, indices }
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            positions: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    /// Append another watertight mesh with an optional translation offset in mm.
+    pub fn append_translated(&mut self, other: &TriMesh, offset_mm: [f32; 3]) {
+        let base = self.positions.len() as u32;
+        for p in &other.positions {
+            self.positions.push([
+                p[0] + offset_mm[0],
+                p[1] + offset_mm[1],
+                p[2] + offset_mm[2],
+            ]);
+        }
+        for tri in &other.indices {
+            self.indices
+                .push([tri[0] + base, tri[1] + base, tri[2] + base]);
+        }
+    }
+
+    /// Compute signed volume in mm^3 using divergence theorem.
+    pub fn signed_volume_mm3(&self) -> f64 {
+        let mut sum = 0.0_f64;
+        for tri in &self.indices {
+            let p0 = self.positions[tri[0] as usize];
+            let p1 = self.positions[tri[1] as usize];
+            let p2 = self.positions[tri[2] as usize];
+            let v0 = glam::DVec3::new(p0[0] as f64, p0[1] as f64, p0[2] as f64);
+            let v1 = glam::DVec3::new(p1[0] as f64, p1[1] as f64, p1[2] as f64);
+            let v2 = glam::DVec3::new(p2[0] as f64, p2[1] as f64, p2[2] as f64);
+            sum += v0.dot(v1.cross(v2));
+        }
+        sum / 6.0
+    }
+
+    /// Verify mesh is closed, manifold, finite, and has positive outward volume.
+    pub fn verify_watertight(&self) -> Result<MeshDiagnostics, MeshError> {
+        if self.positions.is_empty() || self.indices.is_empty() {
+            return Err(MeshError::EmptyMesh);
+        }
+
+        let mut min_b = [f32::INFINITY; 3];
+        let mut max_b = [f32::NEG_INFINITY; 3];
+        for (i, p) in self.positions.iter().enumerate() {
+            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+                return Err(MeshError::NonFiniteVertex(i));
+            }
+            for k in 0..3 {
+                min_b[k] = min_b[k].min(p[k]);
+                max_b[k] = max_b[k].max(p[k]);
+            }
+        }
+
+        let mut half_edges: HashMap<(u32, u32), usize> =
+            HashMap::with_capacity(self.indices.len() * 3);
+        let n_verts = self.positions.len() as u32;
+
+        for (t_idx, tri) in self.indices.iter().enumerate() {
+            let [a, b, c] = *tri;
+            if a >= n_verts || b >= n_verts || c >= n_verts {
+                return Err(MeshError::OutOfBoundsIndex {
+                    tri: t_idx,
+                    index: a.max(b).max(c),
+                });
+            }
+            if a == b || b == c || c == a {
+                return Err(MeshError::DegenerateTriangle(t_idx));
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                *half_edges.entry((u, v)).or_insert(0) += 1;
+            }
+        }
+
+        for (&(a, b), &count) in &half_edges {
+            if count != 1 {
+                return Err(MeshError::NonManifoldOrOpenEdge { a, b, count });
+            }
+            if half_edges.get(&(b, a)).copied() != Some(1) {
+                return Err(MeshError::MissingOppositeHalfEdge { a, b });
+            }
+        }
+
+        let vol = self.signed_volume_mm3();
+        if vol <= 0.0 {
+            return Err(MeshError::InvertedWinding {
+                signed_volume_mm3_x1000: (vol * 1000.0) as i64,
+            });
+        }
+
+        Ok(MeshDiagnostics {
+            vertex_count: self.positions.len(),
+            triangle_count: self.indices.len(),
+            signed_volume_mm3: vol,
+            bounds_min_mm: min_b,
+            bounds_max_mm: max_b,
+        })
+    }
+
+    /// Convert Z-up millimeter CAD mesh into a Y-up meter Bevy Mesh with crease-split normals.
+    /// Transform (x, y, z)_mm -> (x, z, -y) * 0.001_m preserves right-handed winding (det = +1).
+    pub fn to_bevy_mesh(&self, crease_angle_deg: f32) -> Mesh {
+        let cos_threshold = crease_angle_deg.to_radians().cos();
+
+        let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); self.positions.len()];
+        let mut face_normals: Vec<Vec3A> = Vec::with_capacity(self.indices.len());
+
+        for (f_idx, tri) in self.indices.iter().enumerate() {
+            let p0 = cad_to_bevy(self.positions[tri[0] as usize]);
+            let p1 = cad_to_bevy(self.positions[tri[1] as usize]);
+            let p2 = cad_to_bevy(self.positions[tri[2] as usize]);
+            let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+            face_normals.push(n.into());
+            vert_faces[tri[0] as usize].push(f_idx);
+            vert_faces[tri[1] as usize].push(f_idx);
+            vert_faces[tri[2] as usize].push(f_idx);
+        }
+
+        let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(self.indices.len() * 3);
+        let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(self.indices.len() * 3);
+        let mut out_uv0: Vec<[f32; 2]> = Vec::with_capacity(self.indices.len() * 3);
+        let mut out_uv1: Vec<[f32; 2]> = Vec::with_capacity(self.indices.len() * 3);
+        let mut out_indices: Vec<u32> = Vec::with_capacity(self.indices.len() * 3);
+
+        for (f_idx, tri) in self.indices.iter().enumerate() {
+            let fn_curr = face_normals[f_idx];
+            for &v_idx in tri {
+                let mut accum = Vec3A::ZERO;
+                for &adj_idx in &vert_faces[v_idx as usize] {
+                    let fn_adj = face_normals[adj_idx];
+                    if fn_curr.dot(fn_adj) >= cos_threshold {
+                        accum += fn_adj;
+                    }
+                }
+                let n = accum.normalize_or(fn_curr);
+                let p_mm = self.positions[v_idx as usize];
+                let p = cad_to_bevy(p_mm);
+                let r_mm = (p_mm[0] * p_mm[0] + p_mm[1] * p_mm[1]).sqrt();
+                out_indices.push(out_positions.len() as u32);
+                out_positions.push([p.x, p.y, p.z]);
+                out_normals.push([n.x, n.y, n.z]);
+                out_uv0.push([p_mm[0], p_mm[1]]);
+                out_uv1.push([p_mm[2], r_mm]);
+            }
+        }
+
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv0);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, out_uv1);
+        mesh.insert_indices(Indices::U32(out_indices));
+        mesh
+    }
+}
+
+#[inline]
+fn cad_to_bevy(p_mm: [f32; 3]) -> Vec3 {
+    Vec3::new(p_mm[0] * 0.001, p_mm[2] * 0.001, -p_mm[1] * 0.001)
+}

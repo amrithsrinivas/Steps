@@ -1,0 +1,504 @@
+use std::collections::HashSet;
+
+use bevy::prelude::*;
+use bevy_egui::egui;
+
+use crate::design::{ActuatorDesign, DesignPreset, ValidationReport, validate_design};
+use crate::geometry::PartRole;
+use crate::sim::{
+    PerformanceSummary, PlanetaryPose, TestbenchState, analyze_performance,
+    solve_planetary_kinematics,
+};
+
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1480.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 920.0;
+pub const MIN_WINDOW_WIDTH: f32 = 1120.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 700.0;
+pub const MIN_LANDSCAPE_ASPECT: f32 = 1.15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    ThreeMf,
+    StlPack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftTab {
+    Config,
+    Advanced,
+    Components,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdvancedSectionsOpen {
+    pub teeth: bool,
+    pub profile: bool,
+    pub motor: bool,
+    pub materials: bool,
+}
+
+impl Default for AdvancedSectionsOpen {
+    fn default() -> Self {
+        Self {
+            teeth: true,
+            profile: false,
+            motor: false,
+            materials: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlotTab {
+    TorqueSpeed,
+    LiveScope,
+    SpecTable,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResetTransition {
+    pub elapsed_s: f32,
+    pub duration_s: f32,
+    pub exact_kinematic: bool,
+    pub start_output_angle_rad: f32,
+    pub start_output_vel_rad_s: f32,
+    pub start_current_a: f32,
+    pub start_torque_nm: f32,
+    pub start_temp_c: f32,
+    pub start_sun_wrapped: f32,
+    pub start_carrier_wrapped: f32,
+    pub start_rotor_wrapped: f32,
+    pub start_planet_spin_deltas: Vec<f32>,
+    pub start_vis_mag: f32,
+    pub target_vis_mag: f32,
+    pub start_vis_elec: f32,
+}
+
+impl ResetTransition {
+    #[inline]
+    pub fn ease(&self) -> f32 {
+        let u = (self.elapsed_s / self.duration_s.max(1e-4)).clamp(0.0, 1.0);
+        // Quintic minimum-jerk S-curve: zero velocity & zero acceleration at endpoints
+        u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
+    }
+
+    pub fn sample_pose(&self, design: &ActuatorDesign) -> PlanetaryPose {
+        let remain = 1.0 - self.ease();
+        if self.exact_kinematic {
+            let out_ang = self.start_output_angle_rad * remain;
+            solve_planetary_kinematics(design, out_ang * design.gearbox.gear_ratio())
+        } else {
+            let mut pose = solve_planetary_kinematics(design, 0.0);
+            let carrier_angle = self.start_carrier_wrapped * remain;
+            let orbit_r = design.gearbox.carrier_orbit_radius_mm();
+            let n_p = design.gearbox.num_planets.max(1);
+            for (k, planet) in pose.planets.iter_mut().enumerate() {
+                let phi_k = std::f32::consts::TAU * (k as f32) / (n_p as f32);
+                let orbit_angle = carrier_angle + phi_k;
+                planet.orbit_angle_rad = orbit_angle;
+                planet.x_mm = orbit_r * orbit_angle.cos();
+                planet.y_mm = orbit_r * orbit_angle.sin();
+                if let Some(&delta) = self.start_planet_spin_deltas.get(k) {
+                    planet.world_spin_rad += delta * remain;
+                }
+            }
+            pose.sun_angle_rad = self.start_sun_wrapped * remain;
+            pose.carrier_angle_rad = carrier_angle;
+            pose.rotor_angle_rad = self.start_rotor_wrapped * remain;
+            pose
+        }
+    }
+}
+
+#[inline]
+pub fn wrap_signed_angle(angle_rad: f32) -> f32 {
+    (angle_rad + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+#[derive(Resource)]
+pub struct StudioState {
+    pub design: ActuatorDesign,
+    pub active_preset: Option<DesignPreset>,
+    pub validation: ValidationReport,
+    pub performance: PerformanceSummary,
+    pub testbench: TestbenchState,
+    pub reset_transition: Option<ResetTransition>,
+    pub explode_factor: f32,
+    pub cutaway: bool,
+    pub xray_housing: bool,
+    pub show_grid: bool,
+    pub realistic_textures: bool,
+    pub hidden_parts: HashSet<PartRole>,
+    pub mesh_dirty: bool,
+    pub loading_frames: u8,
+    pub loading_message: Option<String>,
+    pub export_in_flight: bool,
+    pub left_tab: LeftTab,
+    pub advanced_open: AdvancedSectionsOpen,
+    pub selected_plot_tab: PlotTab,
+    pub status_banner: Option<(String, bool)>,
+    pub theme_installed: bool,
+    pub visual_elec_phase: f32,
+    pub visual_magnet_angle: f32,
+}
+
+impl Default for StudioState {
+    fn default() -> Self {
+        let design = DesignPreset::Qdd36R8.build();
+        let validation = validate_design(&design);
+        let testbench = TestbenchState::default();
+        let performance = analyze_performance(&design, testbench.ambient_temp_c);
+        Self {
+            design,
+            active_preset: Some(DesignPreset::Qdd36R8),
+            validation,
+            performance,
+            testbench,
+            reset_transition: None,
+            explode_factor: 0.0,
+            cutaway: true,
+            xray_housing: false,
+            show_grid: true,
+            realistic_textures: true,
+            hidden_parts: HashSet::new(),
+            mesh_dirty: true,
+            loading_frames: 2,
+            loading_message: Some("BUILDING QDD-36R8 ASSEMBLY".to_string()),
+            export_in_flight: false,
+            left_tab: LeftTab::Config,
+            advanced_open: AdvancedSectionsOpen::default(),
+            selected_plot_tab: PlotTab::TorqueSpeed,
+            status_banner: None,
+            theme_installed: false,
+            visual_elec_phase: 0.0,
+            visual_magnet_angle: 0.0,
+        }
+    }
+}
+
+impl StudioState {
+    pub fn refresh_analysis(&mut self) {
+        self.design.sync_derived();
+        self.validation = validate_design(&self.design);
+        self.performance = analyze_performance(&self.design, self.testbench.ambient_temp_c);
+    }
+
+    pub fn load_design(&mut self, design: ActuatorDesign, preset: Option<DesignPreset>) {
+        let name = design.name.clone();
+        self.design = design;
+        self.active_preset = preset;
+        self.refresh_analysis();
+        self.testbench.reset();
+        self.reset_transition = None;
+        self.visual_elec_phase = 0.0;
+        self.visual_magnet_angle = 0.0;
+        self.trigger_loading_rebuild(format!("BUILDING {name} ASSEMBLY"));
+    }
+
+    pub fn begin_smooth_reset(&mut self) {
+        let pose_now = self.testbench.current_kinematic_pose(&self.design);
+        let pose_zero = solve_planetary_kinematics(&self.design, 0.0);
+
+        let exact_kinematic = self.testbench.output_angle_rad.abs() <= std::f32::consts::TAU * 1.15;
+        let start_sun_wrapped = wrap_signed_angle(pose_now.sun_angle_rad);
+        let start_carrier_wrapped = wrap_signed_angle(pose_now.carrier_angle_rad);
+        let start_rotor_wrapped = wrap_signed_angle(pose_now.rotor_angle_rad);
+        let start_planet_spin_deltas: Vec<f32> = pose_now
+            .planets
+            .iter()
+            .zip(pose_zero.planets.iter())
+            .map(|(now, zero)| wrap_signed_angle(now.world_spin_rad - zero.world_spin_rad))
+            .collect();
+
+        let pole_pair_pitch =
+            std::f32::consts::TAU / (self.design.motor.pole_pairs.clamp(6, 24) as f32);
+        let start_vis_mag = self.visual_magnet_angle;
+        let target_vis_mag = (start_vis_mag / pole_pair_pitch).round() * pole_pair_pitch;
+        let start_vis_elec = wrap_signed_angle(self.visual_elec_phase);
+
+        let max_travel = if exact_kinematic {
+            self.testbench
+                .output_angle_rad
+                .abs()
+                .max((target_vis_mag - start_vis_mag).abs())
+        } else {
+            start_carrier_wrapped
+                .abs()
+                .max(start_sun_wrapped.abs())
+                .max(start_rotor_wrapped.abs())
+                .max((target_vis_mag - start_vis_mag).abs())
+        };
+
+        self.testbench.clear_history_and_clock();
+
+        if max_travel < 1e-3
+            && self.testbench.current_a.abs() < 0.05
+            && (self.testbench.winding_temp_c - self.testbench.ambient_temp_c).abs() < 0.1
+        {
+            self.testbench.reset();
+            self.visual_magnet_angle = 0.0;
+            self.visual_elec_phase = 0.0;
+            self.reset_transition = None;
+            return;
+        }
+
+        let duration_s = (0.24 + 0.20 * (max_travel / std::f32::consts::TAU).clamp(0.0, 1.0))
+            .clamp(0.24, 0.44);
+
+        self.reset_transition = Some(ResetTransition {
+            elapsed_s: 0.0,
+            duration_s,
+            exact_kinematic,
+            start_output_angle_rad: if exact_kinematic {
+                self.testbench.output_angle_rad
+            } else {
+                start_carrier_wrapped
+            },
+            start_output_vel_rad_s: self.testbench.output_vel_rad_s,
+            start_current_a: self.testbench.current_a,
+            start_torque_nm: self.testbench.output_torque_nm,
+            start_temp_c: self.testbench.winding_temp_c,
+            start_sun_wrapped,
+            start_carrier_wrapped,
+            start_rotor_wrapped,
+            start_planet_spin_deltas,
+            start_vis_mag,
+            target_vis_mag,
+            start_vis_elec,
+        });
+    }
+
+    pub fn trigger_loading_rebuild(&mut self, message: impl Into<String>) {
+        self.mesh_dirty = true;
+        self.loading_frames = 2;
+        self.loading_message = Some(message.into());
+    }
+
+    pub fn is_part_visible(&self, role: PartRole) -> bool {
+        !self.hidden_parts.contains(&role)
+    }
+
+    pub fn set_part_visible(&mut self, role: PartRole, visible: bool) {
+        if visible {
+            self.hidden_parts.remove(&role);
+        } else {
+            self.hidden_parts.insert(role);
+        }
+    }
+
+    pub fn part_mass_g(&self, role: PartRole) -> f32 {
+        let m = &self.validation.mass;
+        match role {
+            PartRole::SunGear => m.sun_gear_g,
+            PartRole::PlanetGear => m.planets_total_g,
+            PartRole::RingHousing => m.ring_housing_g,
+            PartRole::PlanetCarrier => m.carrier_g,
+            PartRole::Bearings => m.bearings_g,
+            PartRole::Fasteners => m.fasteners_g,
+            PartRole::StatorCore => m.stator_g,
+            PartRole::CopperWindings => m.windings_g,
+            PartRole::RotorBell => m.rotor_bell_g,
+            PartRole::MagnetPoles => m.magnets_g,
+            PartRole::DriverBoard => m.driver_board_g,
+            PartRole::RearEndbell => m.rear_endbell_g,
+        }
+    }
+}
+
+/// Axial/radial bounding metrics in meters for camera clamping and dynamic floor placement.
+#[derive(Debug, Clone, Copy)]
+pub struct AssemblyBoundsM {
+    pub bounding_radius_m: f32,
+    pub center_y_m: f32,
+    pub min_y_m: f32,
+    pub grid_half_extent_m: f32,
+    pub housing_radius_m: f32,
+}
+
+pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -> AssemblyBoundsM {
+    let report = validate_design(design);
+    let g = &design.gearbox;
+    let m = &design.motor;
+    let h = &design.housing;
+
+    let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
+    let z_gear_top = g.face_width_mm.max(2.0);
+    let z_carrier_top = z_gear_top + h.axial_clearance_mm + h.flange_thickness_mm + 5.5;
+    let z_motor_bot = -h.axial_clearance_mm - (m.stator_height_mm + 4.0);
+    let z_endbell_bot =
+        z_motor_bot - h.axial_clearance_mm - 1.6 - driver_bay_mm - h.flange_thickness_mm - 2.5;
+
+    let max_y_m = (z_carrier_top + explode_factor * PartRole::Fasteners.explode_z_mm()) * 0.001;
+    let min_y_m = (z_endbell_bot + explode_factor * PartRole::RearEndbell.explode_z_mm()) * 0.001;
+    let center_y_m = 0.5 * (max_y_m + min_y_m);
+
+    let r_rad_m = (0.5 * report.dims.housing_od_mm + 2.5) * 0.001;
+    let r_ax_m = 0.5 * (max_y_m - min_y_m).max(0.01);
+    let bounding_radius_m = (r_rad_m * r_rad_m + r_ax_m * r_ax_m).sqrt().max(0.03);
+    let grid_half_extent_m = (r_rad_m * 2.2).max(0.11);
+
+    AssemblyBoundsM {
+        bounding_radius_m,
+        center_y_m,
+        min_y_m,
+        grid_half_extent_m,
+        housing_radius_m: r_rad_m,
+    }
+}
+
+#[derive(Component)]
+pub struct WorldCamera;
+
+#[derive(Component)]
+pub struct CameraRig {
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub goal_target: Vec3,
+    pub goal_yaw: f32,
+    pub goal_pitch: f32,
+    pub goal_distance: f32,
+}
+
+impl CameraRig {
+    pub fn from_goal(target: Vec3, yaw: f32, pitch: f32, distance: f32) -> Self {
+        Self {
+            target,
+            yaw,
+            pitch,
+            distance,
+            goal_target: target,
+            goal_yaw: yaw,
+            goal_pitch: pitch,
+            goal_distance: distance,
+        }
+    }
+
+    pub fn iso() -> Self {
+        Self::from_goal(Vec3::new(0.0, -0.004, 0.0), 0.72, 0.48, 0.23)
+    }
+
+    pub fn snap_iso(&mut self, bounds: AssemblyBoundsM) {
+        self.goal_target = Vec3::new(0.0, bounds.center_y_m, 0.0);
+        self.goal_yaw = 0.72;
+        self.goal_pitch = 0.48;
+        self.goal_distance = (bounds.bounding_radius_m * 3.1).max(0.18);
+    }
+
+    pub fn snap_front(&mut self, bounds: AssemblyBoundsM) {
+        self.goal_target = Vec3::new(0.0, bounds.center_y_m, 0.0);
+        self.goal_yaw = 0.0;
+        self.goal_pitch = 0.06;
+        self.goal_distance = (bounds.bounding_radius_m * 3.1).max(0.18);
+    }
+
+    pub fn snap_top(&mut self, bounds: AssemblyBoundsM) {
+        self.goal_target = Vec3::new(0.0, bounds.center_y_m, 0.0);
+        self.goal_yaw = 0.0;
+        self.goal_pitch = 1.46;
+        self.goal_distance = (bounds.bounding_radius_m * 3.2).max(0.18);
+    }
+
+    pub fn snap_side(&mut self, bounds: AssemblyBoundsM) {
+        self.goal_target = Vec3::new(0.0, bounds.center_y_m, 0.0);
+        self.goal_yaw = std::f32::consts::FRAC_PI_2;
+        self.goal_pitch = 0.06;
+        self.goal_distance = (bounds.bounding_radius_m * 3.1).max(0.18);
+    }
+
+    pub fn fit_view(&mut self, bounds: AssemblyBoundsM) {
+        self.goal_target = Vec3::new(0.0, bounds.center_y_m, 0.0);
+        self.goal_distance = (bounds.bounding_radius_m * 3.1).max(0.18);
+    }
+
+    pub fn is_settling(&self) -> bool {
+        (self.yaw - self.goal_yaw).abs() > 1e-4
+            || (self.pitch - self.goal_pitch).abs() > 1e-4
+            || (self.distance - self.goal_distance).abs() > 1e-4
+            || self.target.distance(self.goal_target) > 1e-4
+    }
+
+    pub fn compute_transform(&self) -> Transform {
+        let cp = self.pitch.cos();
+        let offset = Vec3::new(
+            self.distance * cp * self.yaw.sin(),
+            self.distance * self.pitch.sin(),
+            self.distance * cp * self.yaw.cos(),
+        );
+        Transform::from_translation(self.target + offset).looking_at(self.target, Vec3::Y)
+    }
+}
+
+#[derive(Component)]
+pub struct PartInstance {
+    pub role: PartRole,
+    /// Host part whose explode offset & rotation this instance follows (e.g. top/bottom fasteners).
+    pub attach_role: Option<PartRole>,
+    pub planet_index: Option<u32>,
+    /// 0, 1, 2 for 3-phase copper winding excitation animation.
+    pub winding_phase: Option<u8>,
+    /// `(pole_index, total_poles, pole_arc_deg)` for spinning magnet poles through cutaway window.
+    pub magnet_pole: Option<(u32, u32, f32)>,
+}
+
+#[derive(Resource)]
+pub struct UiViewportRect {
+    /// Logical rectangle of the unobstructed 3D viewport (in egui points).
+    pub logical_rect: egui::Rect,
+    /// True only when an egui widget or popup actively owns pointer interaction.
+    pub egui_capturing_pointer: bool,
+}
+
+impl Default for UiViewportRect {
+    fn default() -> Self {
+        Self {
+            logical_rect: egui::Rect::EVERYTHING,
+            egui_capturing_pointer: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn angle_diff_mod_tau(a: f32, b: f32) -> f32 {
+        wrap_signed_angle(a - b).abs()
+    }
+
+    #[test]
+    fn smooth_reset_transition_continuous_at_start_and_zero_at_end() {
+        for out_angle in [1.1_f32, 19.7_f32] {
+            let mut studio = StudioState::default();
+            studio.testbench.output_angle_rad = out_angle;
+            studio.testbench.current_a = 12.0;
+            studio.visual_magnet_angle = 0.85;
+            studio.visual_elec_phase = 1.9;
+
+            let pose_now = studio.testbench.current_kinematic_pose(&studio.design);
+            let pose_zero = solve_planetary_kinematics(&studio.design, 0.0);
+
+            studio.begin_smooth_reset();
+            let mut tr = studio.reset_transition.clone().expect("reset transition");
+
+            let start_pose = tr.sample_pose(&studio.design);
+            assert!(angle_diff_mod_tau(start_pose.carrier_angle_rad, pose_now.carrier_angle_rad) < 1e-4);
+            assert!(angle_diff_mod_tau(start_pose.sun_angle_rad, pose_now.sun_angle_rad) < 1e-4);
+            assert!(angle_diff_mod_tau(start_pose.rotor_angle_rad, pose_now.rotor_angle_rad) < 1e-4);
+            for (a, b) in start_pose.planets.iter().zip(pose_now.planets.iter()) {
+                assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
+                assert!((a.x_mm - b.x_mm).abs() < 1e-3);
+                assert!((a.y_mm - b.y_mm).abs() < 1e-3);
+            }
+
+            tr.elapsed_s = tr.duration_s;
+            let end_pose = tr.sample_pose(&studio.design);
+            assert!(angle_diff_mod_tau(end_pose.carrier_angle_rad, pose_zero.carrier_angle_rad) < 1e-4);
+            assert!(angle_diff_mod_tau(end_pose.sun_angle_rad, pose_zero.sun_angle_rad) < 1e-4);
+            for (a, b) in end_pose.planets.iter().zip(pose_zero.planets.iter()) {
+                assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
+            }
+        }
+    }
+}
