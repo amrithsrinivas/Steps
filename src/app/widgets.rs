@@ -279,23 +279,19 @@ pub fn hero_readout_strip(ui: &mut Ui, bays: &[(&str, String, String, Color32)])
                                     *accent,
                                 );
 
-                                // Shrink label gently if column is ultra-tight so text never clips
+                                // Pre-fit monospace label cleanly using IBM Plex Mono ~0.61 em advance before shaping
                                 let lbl_max_w = (inner_w - pip_size - 5.0).max(16.0);
-                                let mut eff_lbl = lbl_size;
-                                let mut lbl_galley = p.layout_no_wrap(
+                                let est_lbl_w = label.len() as f32 * lbl_size * 0.62;
+                                let eff_lbl = if est_lbl_w > lbl_max_w {
+                                    (lbl_size * (lbl_max_w / est_lbl_w)).clamp(6.8, lbl_size)
+                                } else {
+                                    lbl_size
+                                };
+                                let lbl_galley = p.layout_no_wrap(
                                     (*label).to_string(),
                                     font_mono_regular(eff_lbl),
                                     palette::GRAPHITE_TEXT,
                                 );
-                                if lbl_galley.size().x > lbl_max_w {
-                                    eff_lbl = (eff_lbl * (lbl_max_w / lbl_galley.size().x))
-                                        .clamp(6.8, lbl_size);
-                                    lbl_galley = p.layout_no_wrap(
-                                        (*label).to_string(),
-                                        font_mono_regular(eff_lbl),
-                                        palette::GRAPHITE_TEXT,
-                                    );
-                                }
                                 let lbl_y = pip_y + 0.5 * pip_size - 0.5 * lbl_galley.size().y;
                                 p.galley(
                                     egui::pos2(left_x + pip_size + 5.0, lbl_y),
@@ -303,37 +299,28 @@ pub fn hero_readout_strip(ui: &mut Ui, bays: &[(&str, String, String, Color32)])
                                     palette::GRAPHITE_TEXT,
                                 );
 
-                                // Value + unit auto-fitted inside `inner_w` so units never vanish on resize
-                                let mut eff_val = val_size;
-                                let mut eff_unit = unit_size;
+                                // Single-pass pre-fitted value + unit sizing for zero-re-shape rendering
                                 let gap = 3.0 + 1.5 * t;
-                                let mut val_galley = p.layout_no_wrap(
+                                let est_needed = value.len() as f32 * val_size * 0.62
+                                    + gap
+                                    + unit.len() as f32 * unit_size * 0.62;
+                                let fit_ratio = if est_needed > inner_w {
+                                    (inner_w / est_needed).clamp(0.65, 1.0)
+                                } else {
+                                    1.0
+                                };
+                                let eff_val = (val_size * fit_ratio).max(10.5);
+                                let eff_unit = (unit_size * fit_ratio).max(8.0);
+                                let val_galley = p.layout_no_wrap(
                                     value.clone(),
                                     font_mono_semibold(eff_val),
                                     palette::CARBON_TEXT,
                                 );
-                                let mut unit_galley = p.layout_no_wrap(
+                                let unit_galley = p.layout_no_wrap(
                                     unit.clone(),
                                     font_mono_medium(eff_unit),
                                     palette::GRAPHITE_TEXT,
                                 );
-                                let needed_w =
-                                    val_galley.size().x + gap + unit_galley.size().x;
-                                if needed_w > inner_w {
-                                    let ratio = (inner_w / needed_w).clamp(0.65, 1.0);
-                                    eff_val = (eff_val * ratio).max(10.5);
-                                    eff_unit = (eff_unit * ratio).max(8.0);
-                                    val_galley = p.layout_no_wrap(
-                                        value.clone(),
-                                        font_mono_semibold(eff_val),
-                                        palette::CARBON_TEXT,
-                                    );
-                                    unit_galley = p.layout_no_wrap(
-                                        unit.clone(),
-                                        font_mono_medium(eff_unit),
-                                        palette::GRAPHITE_TEXT,
-                                    );
-                                }
 
                                 let val_h = val_galley.size().y;
                                 let unit_h = unit_galley.size().y;

@@ -156,11 +156,13 @@ impl TriMesh {
             vert_faces[tri[2] as usize].push(f_idx);
         }
 
-        let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(self.indices.len() * 3);
-        let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(self.indices.len() * 3);
-        let mut out_uv0: Vec<[f32; 2]> = Vec::with_capacity(self.indices.len() * 3);
-        let mut out_uv1: Vec<[f32; 2]> = Vec::with_capacity(self.indices.len() * 3);
+        let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
+        let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
+        let mut out_uv0: Vec<[f32; 2]> = Vec::with_capacity(self.positions.len() * 2);
+        let mut out_uv1: Vec<[f32; 2]> = Vec::with_capacity(self.positions.len() * 2);
         let mut out_indices: Vec<u32> = Vec::with_capacity(self.indices.len() * 3);
+        let mut vert_cache: HashMap<(u32, [i16; 3]), u32> =
+            HashMap::with_capacity(self.positions.len() * 2);
 
         for (f_idx, tri) in self.indices.iter().enumerate() {
             let fn_curr = face_normals[f_idx];
@@ -173,14 +175,23 @@ impl TriMesh {
                     }
                 }
                 let n = accum.normalize_or(fn_curr);
-                let p_mm = self.positions[v_idx as usize];
-                let p = cad_to_bevy(p_mm);
-                let r_mm = (p_mm[0] * p_mm[0] + p_mm[1] * p_mm[1]).sqrt();
-                out_indices.push(out_positions.len() as u32);
-                out_positions.push([p.x, p.y, p.z]);
-                out_normals.push([n.x, n.y, n.z]);
-                out_uv0.push([p_mm[0], p_mm[1]]);
-                out_uv1.push([p_mm[2], r_mm]);
+                let qn = [
+                    (n.x * 1024.0).round() as i16,
+                    (n.y * 1024.0).round() as i16,
+                    (n.z * 1024.0).round() as i16,
+                ];
+                let out_idx = *vert_cache.entry((v_idx, qn)).or_insert_with(|| {
+                    let p_mm = self.positions[v_idx as usize];
+                    let p = cad_to_bevy(p_mm);
+                    let r_mm = (p_mm[0] * p_mm[0] + p_mm[1] * p_mm[1]).sqrt();
+                    let new_id = out_positions.len() as u32;
+                    out_positions.push([p.x, p.y, p.z]);
+                    out_normals.push([n.x, n.y, n.z]);
+                    out_uv0.push([p_mm[0], p_mm[1]]);
+                    out_uv1.push([p_mm[2], r_mm]);
+                    new_id
+                });
+                out_indices.push(out_idx);
             }
         }
 
@@ -200,4 +211,28 @@ impl TriMesh {
 #[inline]
 fn cad_to_bevy(p_mm: [f32; 3]) -> Vec3 {
     Vec3::new(p_mm[0] * 0.001, p_mm[2] * 0.001, -p_mm[1] * 0.001)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::design::DesignPreset;
+    use crate::geometry::{PartRole, build_assembly};
+
+    #[test]
+    fn to_bevy_mesh_deduplicates_smooth_vertices() {
+        let design = DesignPreset::Qdd36R8.build();
+        let asm = build_assembly(&design, false);
+        let rotor = asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::RotorBell)
+            .expect("rotor part");
+        let tri_verts = rotor.mesh.indices.len() * 3;
+        let mesh = rotor.mesh.to_bevy_mesh(34.0);
+        let v_count = mesh.count_vertices();
+        assert!(
+            v_count < tri_verts,
+            "Expected vertex deduplication (< {tri_verts}), got {v_count}"
+        );
+    }
 }

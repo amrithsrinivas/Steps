@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use bevy::camera::Viewport;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -7,7 +9,55 @@ use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 
 use crate::design::{BuildStyle, DesignPreset, IssueSeverity, MaterialPreset};
 use crate::geometry::PartRole;
-use crate::sim::TestbenchMode;
+use crate::sim::{SimSample, TestbenchMode};
+
+#[derive(Default)]
+pub struct TorquePlotCache {
+    rev: u64,
+    peak: Vec<[f64; 2]>,
+    cont: Vec<[f64; 2]>,
+}
+
+fn decimate_minmax_series(
+    history: &VecDeque<SimSample>,
+    max_buckets: usize,
+    extract: fn(&SimSample) -> f64,
+) -> Vec<[f64; 2]> {
+    let n = history.len();
+    if n <= max_buckets * 2 {
+        return history.iter().map(|s| [s.time_s, extract(s)]).collect();
+    }
+    let mut out = Vec::with_capacity(max_buckets * 2);
+    for b in 0..max_buckets {
+        let start = b * n / max_buckets;
+        let end = ((b + 1) * n / max_buckets).max(start + 1);
+        let mut min_i = start;
+        let mut max_i = start;
+        let mut min_v = extract(&history[start]);
+        let mut max_v = min_v;
+        for (i, sample) in history.iter().enumerate().take(end).skip(start + 1) {
+            let v = extract(sample);
+            if v < min_v {
+                min_v = v;
+                min_i = i;
+            }
+            if v > max_v {
+                max_v = v;
+                max_i = i;
+            }
+        }
+        if min_i <= max_i {
+            out.push([history[min_i].time_s, min_v]);
+            if max_i != min_i {
+                out.push([history[max_i].time_s, max_v]);
+            }
+        } else {
+            out.push([history[max_i].time_s, max_v]);
+            out.push([history[min_i].time_s, min_v]);
+        }
+    }
+    out
+}
 
 use super::io::{IoChannel, IoEvent, begin_export, begin_open_project, begin_save_project};
 use super::state::{
@@ -23,6 +73,7 @@ use super::widgets::{
     key_button, param_control, section_header, thin_track_slider,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub fn studio_ui_system(
     mut contexts: EguiContexts,
     mut studio: ResMut<StudioState>,
@@ -31,6 +82,7 @@ pub fn studio_ui_system(
     mut cam_q: Query<(&mut Camera, &mut CameraRig), With<WorldCamera>>,
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     mut brand_icon: Local<Option<egui::TextureHandle>>,
+    mut torque_cache: Local<TorquePlotCache>,
 ) -> Result {
     for ev in io_channel.drain_events() {
         match ev {
@@ -332,7 +384,7 @@ pub fn studio_ui_system(
                     });
                     ui.add_space(4.0);
 
-                    render_readiness_card(ui, &studio);
+                    design_changed |= render_readiness_card(ui, &mut studio);
 
                     section_header(ui, "GEOMETRY & SCALE");
                     let mut od_mm = studio.validation.dims.housing_od_mm;
@@ -464,7 +516,7 @@ pub fn studio_ui_system(
 
                 }
                 LeftTab::Advanced => {
-                    render_readiness_card(ui, &studio);
+                    design_changed |= render_readiness_card(ui, &mut studio);
 
                     let teeth_sum = format!(
                         "{}/{}/{} · {}p",
@@ -586,9 +638,9 @@ pub fn studio_ui_system(
 
                     let mat_sum = format!(
                         "{}/{}/{}",
-                        material_short_code(studio.design.gear_material),
-                        material_short_code(studio.design.housing_material),
-                        material_short_code(studio.design.carrier_material)
+                        studio.design.gear_material.summary_tag(),
+                        studio.design.housing_material.summary_tag(),
+                        studio.design.carrier_material.summary_tag(),
                     );
                     if collapsible_section_header(
                         ui,
@@ -597,19 +649,19 @@ pub fn studio_ui_system(
                         &mat_sum,
                         &mut studio.advanced_open.materials,
                     ) {
-                        material_selector_row(
+                        material_dropdown_row(
                             ui,
                             "Gears",
                             &mut studio.design.gear_material,
                             &mut design_changed,
                         );
-                        material_selector_row(
+                        material_dropdown_row(
                             ui,
                             "Housing",
                             &mut studio.design.housing_material,
                             &mut design_changed,
                         );
-                        material_selector_row(
+                        material_dropdown_row(
                             ui,
                             "Carrier",
                             &mut studio.design.carrier_material,
@@ -970,18 +1022,23 @@ pub fn studio_ui_system(
             let content_h = ui.available_height().max(160.0);
             match studio.selected_plot_tab {
                 PlotTab::TorqueSpeed => {
-                    let peak_pts: PlotPoints = studio
-                        .performance
-                        .torque_speed_curve
-                        .iter()
-                        .map(|p| [p.output_rpm as f64, p.peak_torque_nm as f64])
-                        .collect();
-                    let cont_pts: PlotPoints = studio
-                        .performance
-                        .torque_speed_curve
-                        .iter()
-                        .map(|p| [p.output_rpm as f64, p.cont_torque_nm as f64])
-                        .collect();
+                    if torque_cache.rev != studio.design_rev {
+                        torque_cache.rev = studio.design_rev;
+                        torque_cache.peak = studio
+                            .performance
+                            .torque_speed_curve
+                            .iter()
+                            .map(|p| [p.output_rpm as f64, p.peak_torque_nm as f64])
+                            .collect();
+                        torque_cache.cont = studio
+                            .performance
+                            .torque_speed_curve
+                            .iter()
+                            .map(|p| [p.output_rpm as f64, p.cont_torque_nm as f64])
+                            .collect();
+                    }
+                    let peak_pts = PlotPoints::from(torque_cache.peak.clone());
+                    let cont_pts = PlotPoints::from(torque_cache.cont.clone());
                     let op_pt = Points::new(
                         "Live Point",
                         vec![[
@@ -1020,30 +1077,26 @@ pub fn studio_ui_system(
                         });
                 }
                 PlotTab::LiveScope => {
-                    let target_pts: PlotPoints = studio
-                        .testbench
-                        .history
-                        .iter()
-                        .map(|s| [s.time_s, s.target_deg])
-                        .collect();
-                    let actual_pts: PlotPoints = studio
-                        .testbench
-                        .history
-                        .iter()
-                        .map(|s| [s.time_s, s.output_deg])
-                        .collect();
-                    let torque_pts: PlotPoints = studio
-                        .testbench
-                        .history
-                        .iter()
-                        .map(|s| [s.time_s, s.torque_nm])
-                        .collect();
-                    let temp_pts: PlotPoints = studio
-                        .testbench
-                        .history
-                        .iter()
-                        .map(|s| [s.time_s, s.temp_c])
-                        .collect();
+                    let target_pts = PlotPoints::from(decimate_minmax_series(
+                        &studio.testbench.history,
+                        120,
+                        |s| s.target_deg,
+                    ));
+                    let actual_pts = PlotPoints::from(decimate_minmax_series(
+                        &studio.testbench.history,
+                        120,
+                        |s| s.output_deg,
+                    ));
+                    let torque_pts = PlotPoints::from(decimate_minmax_series(
+                        &studio.testbench.history,
+                        120,
+                        |s| s.torque_nm,
+                    ));
+                    let temp_pts = PlotPoints::from(decimate_minmax_series(
+                        &studio.testbench.history,
+                        120,
+                        |s| s.temp_c,
+                    ));
 
                     let scope_h = ((content_h - 22.0) * 0.5).clamp(72.0, 220.0);
                     egui::Frame::NONE
@@ -1238,17 +1291,19 @@ pub fn studio_ui_system(
     Ok(())
 }
 
-fn render_readiness_card(ui: &mut Ui, studio: &StudioState) {
+fn render_readiness_card(ui: &mut Ui, studio: &mut StudioState) -> bool {
     if studio.validation.is_clean() {
-        return;
+        return false;
     }
+    let mut fixed = false;
     let has_err = studio.validation.has_errors();
-    let (badge_txt, border_col, bg_col, text_col) = if has_err {
+    let (badge_txt, border_col, bg_col, text_col, btn_tone) = if has_err {
         (
             "[!] CONSTRAINT ERROR",
             palette::SIGNAL_RED,
             Color32::from_rgb(0xFB, 0xEC, 0xEB),
             palette::SIGNAL_RED_DARK,
+            ButtonTone::PrimaryOrange,
         )
     } else {
         (
@@ -1256,6 +1311,7 @@ fn render_readiness_card(ui: &mut Ui, studio: &StudioState) {
             palette::INSTRUMENT_YELLOW,
             Color32::from_rgb(0xFC, 0xF6, 0xE1),
             palette::INSTRUMENT_YELLOW_TEXT,
+            ButtonTone::SelectedDark,
         )
     };
     egui::Frame::NONE
@@ -1265,11 +1321,25 @@ fn render_readiness_card(ui: &mut Ui, studio: &StudioState) {
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(badge_txt)
-                    .font(font_mono_semibold(10.5))
-                    .color(text_col),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(badge_txt)
+                        .font(font_mono_semibold(10.5))
+                        .color(text_col),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if key_button(ui, "AUTO-FIX", btn_tone, Vec2::new(68.0, 20.0))
+                        .on_hover_text(
+                            "Adjust gear teeth and coupled clearances to the nearest valid allowed values",
+                        )
+                        .clicked()
+                    {
+                        studio.design.snap_gearbox_to_valid();
+                        fixed = true;
+                    }
+                });
+            });
+            ui.add_space(2.0);
             for issue in &studio.validation.issues {
                 let col = match issue.severity {
                     IssueSeverity::Error => palette::SIGNAL_RED_DARK,
@@ -1287,6 +1357,7 @@ fn render_readiness_card(ui: &mut Ui, studio: &StudioState) {
                 );
             }
         });
+    fixed
 }
 
 fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
@@ -1548,27 +1619,15 @@ fn render_window_constraint_guard(
         });
 }
 
-fn material_short_code(mat: MaterialPreset) -> &'static str {
-    match mat {
-        MaterialPreset::Aluminum7075 => "7075",
-        MaterialPreset::Steel4140 => "4140",
-        MaterialPreset::CarbonNylonPA12 => "CF",
-        MaterialPreset::Petg => "PETG",
-    }
-}
-
-fn material_selector_row(
+fn material_dropdown_row(
     ui: &mut Ui,
     label: &str,
     current: &mut MaterialPreset,
     changed: &mut bool,
 ) {
     let avail_w = ui.available_width().max(180.0);
-    let label_w = (avail_w * 0.24).clamp(50.0, 72.0);
-    let gap = 3.0;
-    let pill_w = ((avail_w - label_w - 6.0 - gap * 3.0) / 4.0)
-        .floor()
-        .max(32.0);
+    let label_w = (avail_w * 0.25).clamp(52.0, 74.0);
+    let combo_w = (avail_w - label_w - 6.0).max(110.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1576,41 +1635,30 @@ fn material_selector_row(
             [label_w, 24.0],
             egui::Label::new(
                 RichText::new(label)
-                    .font(font_sans_medium(11.5))
+                    .font(font_sans_medium(12.0))
                     .color(palette::CARBON_TEXT),
             ),
         );
         ui.add_space(6.0);
-        ui.spacing_mut().item_spacing.x = gap;
-        for mat in MaterialPreset::ALL {
-            let short = if pill_w >= 58.0 {
-                match mat {
-                    MaterialPreset::Aluminum7075 => "7075 Al",
-                    MaterialPreset::Steel4140 => "4140 St",
-                    MaterialPreset::CarbonNylonPA12 => "PA12-CF",
-                    MaterialPreset::Petg => "PETG",
+        egui::ComboBox::from_id_salt(("adv_material_combo", label))
+            .width(combo_w)
+            .selected_text(current.label())
+            .show_ui(ui, |ui| {
+                for mat in MaterialPreset::ALL {
+                    let option_text = format!("{}  —  {}", mat.label(), mat.role_hint());
+                    let resp = ui.selectable_label(*current == mat, option_text).on_hover_text(
+                        format!(
+                            "Density: {:.2} g/cm³  ·  Max Tooth Stress: {:.0} MPa",
+                            mat.density_g_cm3(),
+                            mat.allowable_bending_mpa()
+                        ),
+                    );
+                    if resp.clicked() && *current != mat {
+                        *current = mat;
+                        *changed = true;
+                    }
                 }
-            } else {
-                material_short_code(mat)
-            };
-            let tone = if *current == mat {
-                ButtonTone::SelectedDark
-            } else {
-                ButtonTone::Neutral
-            };
-            let resp = key_button(ui, short, tone, Vec2::new(pill_w, 24.0)).on_hover_text(
-                format!(
-                    "{}\n{:.2} g/cm³  ·  {:.0} MPa allow",
-                    mat.label(),
-                    mat.density_g_cm3(),
-                    mat.allowable_bending_mpa()
-                ),
-            );
-            if resp.clicked() && *current != mat {
-                *current = mat;
-                *changed = true;
-            }
-        }
+            });
     });
     ui.add_space(2.0);
 }

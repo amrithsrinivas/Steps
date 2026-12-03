@@ -6,6 +6,7 @@ use bevy::render::render_resource::{
     TextureViewDimension,
 };
 use bevy::shader::ShaderRef;
+use wgpu_types::TextureDataOrder;
 
 use crate::design::{ActuatorDesign, MaterialPreset};
 use crate::geometry::PartRole;
@@ -136,94 +137,163 @@ pub fn make_actuator_material(
     }
 }
 
-/// Generates a 64x64x6 Rgba16Float studio softbox cubemap for Bevy's GPU-filtered
-/// `GeneratedEnvironmentMapLight`. Includes bright overhead/side softboxes and warm Chalk ground
-/// bounce so machined metallic gears and housings pick up realistic studio reflections.
-pub fn build_studio_env_map(images: &mut Assets<Image>) -> GeneratedEnvironmentMapLight {
-    const SIZE: usize = 64;
-    let mut bytes = Vec::with_capacity(SIZE * SIZE * 6 * 8);
+/// CPU-prefiltered `EnvironmentMapLight` (16x16x6 Lambertian diffuse + 64x64x6 7-mip specular).
+/// Avoids runtime GPU compute storage-texture dependencies so PBR studio reflections work across
+/// all desktop/integrated GPUs and fallback drivers.
+pub fn build_studio_env_map(images: &mut Assets<Image>) -> EnvironmentMapLight {
+    // 1. Diffuse irradiance cubemap (16x16x6, mip 1) via Fibonacci-sphere cosine convolution
+    const DIFF_SIZE: usize = 16;
+    const DIFF_SAMPLES: usize = 48;
+    let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    let sample_dirs: Vec<(Vec3, [f32; 3])> = (0..DIFF_SAMPLES)
+        .map(|i| {
+            let y = 1.0 - 2.0 * ((i as f32 + 0.5) / DIFF_SAMPLES as f32);
+            let r = (1.0 - y * y).max(0.0).sqrt();
+            let phi = golden * i as f32;
+            let dir = Vec3::new(phi.cos() * r, y, phi.sin() * r);
+            (dir, eval_studio_softbox(dir, 0.0))
+        })
+        .collect();
 
+    let mut diff_bytes = Vec::with_capacity(DIFF_SIZE * DIFF_SIZE * 6 * 8);
     for face in 0..6 {
-        for y in 0..SIZE {
-            let v = ((y as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
-            for x in 0..SIZE {
-                let u = ((x as f32 + 0.5) / SIZE as f32) * 2.0 - 1.0;
-                let dir = cubemap_face_dir(face, u, v).normalize();
-                let hdr = eval_studio_softbox(dir);
-                for ch in [hdr[0], hdr[1], hdr[2], 1.0] {
-                    bytes.extend_from_slice(&f32_to_f16_bits(ch).to_le_bytes());
+        for y in 0..DIFF_SIZE {
+            let v = ((y as f32 + 0.5) / DIFF_SIZE as f32) * 2.0 - 1.0;
+            for x in 0..DIFF_SIZE {
+                let u = ((x as f32 + 0.5) / DIFF_SIZE as f32) * 2.0 - 1.0;
+                let n = cubemap_face_dir(face, u, v).normalize();
+                let mut acc = [0.0_f32; 3];
+                let mut w_sum = 0.0_f32;
+                for (sdir, scol) in &sample_dirs {
+                    let w = n.dot(*sdir).max(0.0);
+                    if w > 0.0 {
+                        acc[0] += scol[0] * w;
+                        acc[1] += scol[1] * w;
+                        acc[2] += scol[2] * w;
+                        w_sum += w;
+                    }
+                }
+                let inv = if w_sum > 1e-4 { 1.0 / w_sum } else { 1.0 };
+                for ch in [acc[0] * inv, acc[1] * inv, acc[2] * inv, 1.0] {
+                    diff_bytes.extend_from_slice(&f32_to_f16_bits(ch).to_le_bytes());
                 }
             }
         }
     }
 
-    let mut image = Image::new(
+    let mut diffuse_img = Image::new(
         Extent3d {
-            width: SIZE as u32,
-            height: SIZE as u32,
+            width: DIFF_SIZE as u32,
+            height: DIFF_SIZE as u32,
             depth_or_array_layers: 6,
         },
         TextureDimension::D2,
-        bytes,
+        diff_bytes,
         TextureFormat::Rgba16Float,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_view_descriptor = Some(TextureViewDescriptor {
+    diffuse_img.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
         ..Default::default()
     });
 
-    GeneratedEnvironmentMapLight {
-        environment_map: images.add(image),
+    // 2. Specular radiance cubemap (64x64x6, 7 mip levels down to 1x1)
+    const SPEC_SIZE: usize = 64;
+    const SPEC_MIPS: u32 = 7;
+    let total_texels: usize = (0..SPEC_MIPS)
+        .map(|m| {
+            let s = (SPEC_SIZE >> m).max(1);
+            s * s * 6
+        })
+        .sum();
+    let mut spec_bytes = Vec::with_capacity(total_texels * 8);
+
+    for mip in 0..SPEC_MIPS {
+        let size = (SPEC_SIZE >> mip).max(1);
+        let roughness = (mip as f32) / ((SPEC_MIPS - 1) as f32);
+        for face in 0..6 {
+            for y in 0..size {
+                let v = ((y as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                for x in 0..size {
+                    let u = ((x as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                    let dir = cubemap_face_dir(face, u, v).normalize();
+                    let hdr = eval_studio_softbox(dir, roughness);
+                    for ch in [hdr[0], hdr[1], hdr[2], 1.0] {
+                        spec_bytes.extend_from_slice(&f32_to_f16_bits(ch).to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut specular_img = Image::new_uninit(
+        Extent3d {
+            width: SPEC_SIZE as u32,
+            height: SPEC_SIZE as u32,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    specular_img.data_order = TextureDataOrder::MipMajor;
+    specular_img.texture_descriptor.mip_level_count = SPEC_MIPS;
+    specular_img.data = Some(spec_bytes);
+    specular_img.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..Default::default()
+    });
+
+    EnvironmentMapLight {
+        diffuse_map: images.add(diffuse_img),
+        specular_map: images.add(specular_img),
         intensity: 850.0,
-        ..default()
+        rotation: Quat::IDENTITY,
+        affects_lightmapped_mesh_diffuse: true,
     }
 }
 
-fn eval_studio_softbox(dir: Vec3) -> [f32; 3] {
+fn eval_studio_softbox(dir: Vec3, roughness: f32) -> [f32; 3] {
+    let blur = roughness * roughness * 0.72;
+    let energy_scale = 1.0 / (1.0 + blur * 4.0);
+
     // Base neutral studio cyclorama gradient (Chalk sky -> cool horizon -> warm Chalk floor)
     let up = dir.y.clamp(-1.0, 1.0);
     let mut col = if up >= 0.0 {
         let t = up.powf(0.65);
-        [
-            0.55 + 0.35 * t,
-            0.54 + 0.35 * t,
-            0.52 + 0.37 * t,
-        ]
+        [0.55 + 0.35 * t, 0.54 + 0.35 * t, 0.52 + 0.37 * t]
     } else {
         let t = (-up).powf(0.75);
-        [
-            0.55 - 0.19 * t,
-            0.54 - 0.20 * t,
-            0.52 - 0.21 * t,
-        ]
+        [0.55 - 0.19 * t, 0.54 - 0.20 * t, 0.52 - 0.21 * t]
     };
 
     // Overhead main studio softbox
     let top_align = dir.dot(Vec3::new(0.18, 0.96, 0.20).normalize());
-    let top_box = smoothstep(0.76, 0.90, top_align);
+    let top_box = smoothstep(0.76 - blur * 0.9, 0.90 - blur * 0.25, top_align) * energy_scale;
     for (c, add) in col.iter_mut().zip([3.4, 3.35, 3.25]) {
         *c += top_box * add;
     }
 
     // Warm right key light strip
     let key_align = dir.dot(Vec3::new(0.76, 0.45, 0.46).normalize());
-    let key_strip = smoothstep(0.84, 0.94, key_align);
+    let key_strip = smoothstep(0.84 - blur * 0.95, 0.94 - blur * 0.25, key_align) * energy_scale;
     for (c, add) in col.iter_mut().zip([2.7, 2.55, 2.35]) {
         *c += key_strip * add;
     }
 
     // Cool left rim light strip
     let rim_align = dir.dot(Vec3::new(-0.82, 0.32, -0.47).normalize());
-    let rim_strip = smoothstep(0.85, 0.95, rim_align);
+    let rim_strip = smoothstep(0.85 - blur * 0.95, 0.95 - blur * 0.25, rim_align) * energy_scale;
     for (c, add) in col.iter_mut().zip([1.85, 2.05, 2.35]) {
         *c += rim_strip * add;
     }
 
-    // Subtle dark horizon band so cylindrical edges read cleanly in metallic reflections
-    let band = (-((dir.y + 0.06) * 7.5).powi(2)).exp();
+    // Subtle dark horizon band damped softly at high roughness
+    let band_width = 7.5 / (1.0 + blur * 4.0);
+    let band = (-((dir.y + 0.06) * band_width).powi(2)).exp();
+    let band_strength = 0.42 * (1.0 - roughness * 0.7);
     for c in &mut col {
-        *c *= 1.0 - 0.42 * band;
+        *c *= 1.0 - band_strength * band;
     }
 
     col
@@ -241,7 +311,7 @@ fn cubemap_face_dir(face: usize, u: f32, v: f32) -> Vec3 {
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-4)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 

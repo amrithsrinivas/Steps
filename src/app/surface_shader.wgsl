@@ -46,38 +46,32 @@ var<uniform> surface: SurfaceUniform;
 
 const TAU: f32 = 6.2831853;
 
-fn hash31(p: vec3<f32>) -> f32 {
-    var p3 = fract(p * 0.1031);
+fn hash21(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
 
-fn noise3(p: vec3<f32>) -> f32 {
+fn hash11(x: f32) -> f32 {
+    let p = fract(x * 0.1031);
+    let q = p * (p + 33.33);
+    return fract((q + q) * p);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
 
-    let n000 = hash31(i + vec3<f32>(0.0, 0.0, 0.0));
-    let n100 = hash31(i + vec3<f32>(1.0, 0.0, 0.0));
-    let n010 = hash31(i + vec3<f32>(0.0, 1.0, 0.0));
-    let n110 = hash31(i + vec3<f32>(1.0, 1.0, 0.0));
-    let n001 = hash31(i + vec3<f32>(0.0, 0.0, 1.0));
-    let n101 = hash31(i + vec3<f32>(1.0, 0.0, 1.0));
-    let n011 = hash31(i + vec3<f32>(0.0, 1.0, 1.0));
-    let n111 = hash31(i + vec3<f32>(1.0, 1.0, 1.0));
-
-    let nx00 = mix(n000, n100, u.x);
-    let nx10 = mix(n010, n110, u.x);
-    let nx01 = mix(n001, n101, u.x);
-    let nx11 = mix(n011, n111, u.x);
-
-    let nxy0 = mix(nx00, nx10, u.y);
-    let nxy1 = mix(nx01, nx11, u.y);
-    return mix(nxy0, nxy1, u.z);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-fn fbm2(p: vec3<f32>) -> f32 {
-    return noise3(p) * 0.65 + noise3(p * 2.17 + vec3<f32>(11.3, 5.7, 19.1)) * 0.35;
+fn fbm2(p: vec2<f32>) -> f32 {
+    return noise2(p) * 0.65 + noise2(p * 2.17 + vec2<f32>(11.3, 5.7)) * 0.35;
 }
 
 // Anti-aliased sinusoid in (-1..1) using precomputed pixel filter width of `phase`.
@@ -153,24 +147,25 @@ fn fragment(
         var rough_delta = 0.0;
         var metal_delta = 0.0;
 
+        let iso_p = pos_mm.xy + vec2<f32>(pos_mm.z * 0.71, -pos_mm.z * 0.53);
+
         if surface.kind == 1u {
             // 1: Concentric CNC brushed / lathe-turned Aluminum
             let lathe_freq = 15.0;
             let lathe = aa_sin(r_scaled * lathe_freq, fw_r * lathe_freq);
             let axial = aa_sin(pos_mm.z * 11.0, fw_z * 11.0);
-            let streak = fbm2(vec3<f32>(r_scaled * 2.8, pos_mm.z * 2.0, noise3(pos_mm * 0.45) * 4.0)) - 0.5;
-            let bead = noise3(pos_mm * 4.2) - 0.5;
+            let streak = noise2(vec2<f32>(r_scaled * 2.8, pos_mm.z * 2.2)) - 0.5;
+            let bead = noise2(iso_p * 4.0) - 0.5;
 
-            let brush = lathe * 0.50 + axial * 0.25 + streak * 0.65 + bead * 0.25;
+            let brush = lathe * 0.52 + axial * 0.25 + streak * 0.62 + bead * 0.25;
             color_mul = vec3<f32>(1.0 + brush * 0.08);
             rough_delta = -brush * 0.075;
         } else if surface.kind == 2u {
             // 2: Ground / CNC Machined 4140 Steel
             let fine_turn = aa_sin(r_scaled * 22.0 + pos_mm.z * 9.0, (fw_r + fw_z) * 16.0);
-            let micro_grain = fbm2(pos_mm * 4.8) - 0.5;
-            let oil_sheen = noise3(pos_mm * 0.35 + vec3<f32>(2.1, 7.4, 3.3)) - 0.5;
+            let micro_grain = fbm2(iso_p * 4.5) - 0.5;
 
-            let pat = fine_turn * 0.38 + micro_grain * 0.55 + oil_sheen * 0.30;
+            let pat = fine_turn * 0.40 + micro_grain * 0.65;
             color_mul = vec3<f32>(1.0 + pat * 0.075);
             rough_delta = -pat * 0.065;
         } else if surface.kind == 3u {
@@ -181,9 +176,9 @@ fn fragment(
             let stack_wave = aa_sin(phase, fw_p);
             let groove = smoothstep(-0.85, -0.35, stack_wave);
             let sheet_id = floor(pos_mm.z / sheet_pitch);
-            let sheet_tint = (hash31(vec3<f32>(sheet_id, 13.7, 29.1)) - 0.5)
+            let sheet_tint = (hash11(sheet_id + 13.7) - 0.5)
                 * (1.0 - smoothstep(1.2, 3.0, fw_p));
-            let steel_grain = noise3(pos_mm * 3.8) - 0.5;
+            let steel_grain = noise2(iso_p * 3.8) - 0.5;
 
             color_mul = vec3<f32>(0.84 + 0.22 * groove + sheet_tint * 0.14 + steel_grain * 0.05);
             rough_delta = (1.0 - groove) * 0.14 + steel_grain * 0.05;
@@ -194,7 +189,7 @@ fn fragment(
             let strand_b = aa_sin((r_scaled * 0.7 - pos_mm.z * 1.15) * wire_freq, (fw_r + fw_z) * wire_freq);
             let wire = clamp(strand_a * 0.72 + strand_b * 0.28, -1.0, 1.0);
             let crown = wire * 0.5 + 0.5;
-            let varnish = noise3(pos_mm * 2.5) - 0.5;
+            let varnish = noise2(iso_p * 2.5) - 0.5;
 
             color_mul = vec3<f32>(
                 0.78 + 0.34 * crown + varnish * 0.06,
@@ -205,9 +200,9 @@ fn fragment(
             metal_delta = (crown - 0.5) * 0.12;
         } else if surface.kind == 5u {
             // 5: PA12-CF Chopped Carbon Fiber Nylon
-            let base_grain = fbm2(pos_mm * 3.4) - 0.5;
-            let fiber_a = noise3(pos_mm * vec3<f32>(9.5, 2.2, 9.5));
-            let fiber_b = noise3(pos_mm * vec3<f32>(2.4, 10.5, 6.0) + vec3<f32>(4.2, 8.9, 1.7));
+            let base_grain = fbm2(iso_p * 3.4) - 0.5;
+            let fiber_a = noise2(iso_p * vec2<f32>(9.5, 2.4));
+            let fiber_b = noise2(iso_p * vec2<f32>(2.4, 10.2) + vec2<f32>(4.2, 8.9));
             let speckle = smoothstep(0.68, 0.86, max(fiber_a, fiber_b));
 
             color_mul = vec3<f32>(0.92 + base_grain * 0.24 + speckle * 0.38);
@@ -220,7 +215,7 @@ fn fragment(
             let fw_p = (fw_z / layer_pitch) * TAU;
             let layer_wave = aa_sin(phase, fw_p);
             let ridge = layer_wave * 0.5 + 0.5;
-            let extrusion = noise3(vec3<f32>(pos_mm.x * 1.6, pos_mm.y * 1.6, pos_mm.z * 3.5)) - 0.5;
+            let extrusion = noise2(vec2<f32>(pos_mm.x + pos_mm.y * 0.5, pos_mm.z * 3.5)) - 0.5;
 
             color_mul = vec3<f32>(0.88 + 0.18 * ridge + extrusion * 0.06);
             rough_delta = (0.5 - ridge) * 0.14;

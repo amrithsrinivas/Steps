@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
-use crate::design::{ActuatorDesign, validate_design};
+use crate::design::{ActuatorDesign, ValidationReport, validate_design};
 
-use super::analytics::analyze_performance;
+use super::analytics::{PerformanceSummary, analyze_performance};
 use super::kinematics::{PlanetaryPose, solve_planetary_kinematics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,9 +135,23 @@ impl TestbenchState {
         if !self.playing || dt_s <= 0.0 {
             return;
         }
-
         let report = validate_design(design);
         let perf = analyze_performance(design, self.ambient_temp_c);
+        self.step_with_summary(design, &report, &perf, dt_s);
+    }
+
+    /// Zero-allocation ODE step using cached `ValidationReport` and `PerformanceSummary`.
+    pub fn step_with_summary(
+        &mut self,
+        design: &ActuatorDesign,
+        report: &ValidationReport,
+        perf: &PerformanceSummary,
+        dt_s: f32,
+    ) {
+        if !self.playing || dt_s <= 0.0 {
+            return;
+        }
+
         let ratio = perf.gear_ratio;
         let kt_out = perf.kt_output_nm_per_a.max(1e-4);
         let ke = design.motor.ke_v_per_rad_s();

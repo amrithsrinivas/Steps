@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use bevy::prelude::*;
 use bevy_egui::egui;
 
-use crate::design::{ActuatorDesign, DesignPreset, ValidationReport, validate_design};
+use crate::design::{
+    ActuatorDesign, DerivedDimensions, DesignPreset, ValidationReport, validate_design,
+};
 use crate::geometry::PartRole;
 use crate::sim::{
     PerformanceSummary, PlanetaryPose, TestbenchState, analyze_performance,
@@ -130,6 +132,8 @@ pub struct StudioState {
     pub realistic_textures: bool,
     pub hidden_parts: HashSet<PartRole>,
     pub mesh_dirty: bool,
+    pub design_rev: u64,
+    pub mesh_rev: u64,
     pub loading_frames: u8,
     pub loading_message: Option<String>,
     pub export_in_flight: bool,
@@ -162,6 +166,8 @@ impl Default for StudioState {
             realistic_textures: true,
             hidden_parts: HashSet::new(),
             mesh_dirty: true,
+            design_rev: 1,
+            mesh_rev: 0,
             loading_frames: 2,
             loading_message: Some("BUILDING QDD-36R8 ASSEMBLY".to_string()),
             export_in_flight: false,
@@ -181,6 +187,7 @@ impl StudioState {
         self.design.sync_derived();
         self.validation = validate_design(&self.design);
         self.performance = analyze_performance(&self.design, self.testbench.ambient_temp_c);
+        self.design_rev = self.design_rev.wrapping_add(1);
     }
 
     pub fn load_design(&mut self, design: ActuatorDesign, preset: Option<DesignPreset>) {
@@ -286,6 +293,10 @@ impl StudioState {
         }
     }
 
+    pub fn assembly_bounds(&self) -> AssemblyBoundsM {
+        compute_assembly_bounds_from_dims(&self.design, &self.validation.dims, self.explode_factor)
+    }
+
     pub fn part_mass_g(&self, role: PartRole) -> f32 {
         let m = &self.validation.mass;
         match role {
@@ -315,8 +326,11 @@ pub struct AssemblyBoundsM {
     pub housing_radius_m: f32,
 }
 
-pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -> AssemblyBoundsM {
-    let report = validate_design(design);
+pub fn compute_assembly_bounds_from_dims(
+    design: &ActuatorDesign,
+    dims: &DerivedDimensions,
+    explode_factor: f32,
+) -> AssemblyBoundsM {
     let g = &design.gearbox;
     let m = &design.motor;
     let h = &design.housing;
@@ -332,7 +346,7 @@ pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -
     let min_y_m = (z_endbell_bot + explode_factor * PartRole::RearEndbell.explode_z_mm()) * 0.001;
     let center_y_m = 0.5 * (max_y_m + min_y_m);
 
-    let r_rad_m = (0.5 * report.dims.housing_od_mm + 2.5) * 0.001;
+    let r_rad_m = (0.5 * dims.housing_od_mm + 2.5) * 0.001;
     let r_ax_m = 0.5 * (max_y_m - min_y_m).max(0.01);
     let bounding_radius_m = (r_rad_m * r_rad_m + r_ax_m * r_ax_m).sqrt().max(0.03);
     let grid_half_extent_m = (r_rad_m * 2.2).max(0.11);
@@ -344,6 +358,11 @@ pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -
         grid_half_extent_m,
         housing_radius_m: r_rad_m,
     }
+}
+
+pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -> AssemblyBoundsM {
+    let report = validate_design(design);
+    compute_assembly_bounds_from_dims(design, &report.dims, explode_factor)
 }
 
 #[derive(Component)]

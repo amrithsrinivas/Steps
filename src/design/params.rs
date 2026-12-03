@@ -19,10 +19,28 @@ impl MaterialPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Aluminum7075 => "7075-T6 Aluminum",
-            Self::Steel4140 => "4140 Alloy Steel",
-            Self::CarbonNylonPA12 => "PA12-CF (Carbon Nylon)",
+            Self::Aluminum7075 => "Aluminum (7075-T6)",
+            Self::Steel4140 => "Alloy Steel (4140)",
+            Self::CarbonNylonPA12 => "Carbon Nylon (PA12-CF)",
             Self::Petg => "PETG (3D Print)",
+        }
+    }
+
+    pub fn summary_tag(self) -> &'static str {
+        match self {
+            Self::Aluminum7075 => "Al",
+            Self::Steel4140 => "Steel",
+            Self::CarbonNylonPA12 => "Carbon",
+            Self::Petg => "PETG",
+        }
+    }
+
+    pub fn role_hint(self) -> &'static str {
+        match self {
+            Self::Aluminum7075 => "Lightweight CNC metal",
+            Self::Steel4140 => "High-strength gear alloy",
+            Self::CarbonNylonPA12 => "Stiff lightweight composite",
+            Self::Petg => "Easy 3D-printed prototype",
         }
     }
 
@@ -340,5 +358,134 @@ impl ActuatorDesign {
             .planet_bore_mm
             .min((planet_root - 3.0).max(5.0))
             .max(5.0);
+    }
+
+    /// Adjust `sun_teeth`, `planet_teeth`, `ring_teeth`, and coupled clearances to the nearest
+    /// constraint-clean configuration (`validate_design().is_clean()`).
+    pub fn snap_gearbox_to_valid(&mut self) {
+        if super::validate::validate_design(self).is_clean() {
+            return;
+        }
+
+        if self.motor.stator_id_mm >= self.motor.stator_od_mm - 6.0 {
+            self.motor.stator_id_mm = (self.motor.stator_od_mm - 8.0).max(8.0);
+        }
+
+        let np = self.gearbox.num_planets.clamp(2, 6);
+        let curr_zs = self.gearbox.sun_teeth.clamp(8, 36) as i32;
+        let curr_zp = self.gearbox.planet_teeth.clamp(12, 72) as i32;
+        let orig_mod = self.gearbox.module_mm.clamp(0.4, 2.0);
+        let orig_xs = self.gearbox.profile_shift_sun;
+        let alpha_sin = self.gearbox.pressure_angle_deg.to_radians().sin().max(0.1);
+        let min_no_undercut = 2.0 / (alpha_sin * alpha_sin);
+        let rotor_bell_od = self.motor.stator_od_mm + 10.0;
+
+        let mut best_clean: Option<(f32, ActuatorDesign)> = None;
+        let mut best_no_err: Option<(f32, ActuatorDesign)> = None;
+
+        let zs_lo = (curr_zs - 14).max(10);
+        let zs_hi = (curr_zs + 14).min(36);
+        let zp_lo = (curr_zp - 20).max(14);
+        let zp_hi = (curr_zp + 20).min(72);
+
+        for zs in zs_lo..=zs_hi {
+            for zp in zp_lo..=zp_hi {
+                let zr = zs + 2 * zp;
+                if !((zs + zr) as u32).is_multiple_of(np) {
+                    continue;
+                }
+
+                let mut cand = self.clone();
+                cand.gearbox.sun_teeth = zs as u32;
+                cand.gearbox.planet_teeth = zp as u32;
+                cand.gearbox.ring_teeth = zr as u32;
+                cand.gearbox.num_planets = np;
+
+                // Ensure ring root clears rotor bell OD without forcing housing step-up warnings
+                let ring_denom =
+                    zr as f32 + 2.0 * (1.25 + cand.gearbox.ring_profile_shift());
+                if ring_denom > 1.0 {
+                    let min_mod_for_bell = (rotor_bell_od + 2.0) / ring_denom;
+                    cand.gearbox.module_mm = orig_mod.max(min_mod_for_bell).clamp(0.45, 2.0);
+                }
+
+                // Adjust profile shift gently within practical range if pinion is near undercut limit
+                let sun_eff = zs as f32 + 2.0 * orig_xs / (alpha_sin * alpha_sin);
+                if sun_eff < min_no_undercut - 0.5 {
+                    let needed_xs =
+                        ((min_no_undercut - zs as f32) * 0.5 * alpha_sin * alpha_sin).clamp(0.25, 0.50);
+                    cand.gearbox.profile_shift_sun = orig_xs.max(needed_xs);
+                }
+
+                cand.clamp_bores_for_gear_roots();
+
+                // Ensure output bolt circle stays clear of planet pin bores
+                let orbit_r = cand.gearbox.carrier_orbit_radius_mm();
+                let max_bcd = 2.0 * (orbit_r + cand.gearbox.planet_bore_mm * 0.35);
+                if cand.housing.output_bolt_circle_mm > max_bcd {
+                    cand.housing.output_bolt_circle_mm = max_bcd.max(20.0);
+                }
+
+                let rep = super::validate::validate_design(&cand);
+                if rep.has_errors() {
+                    continue;
+                }
+
+                let cost = ((zs - curr_zs).abs() * 2 + (zp - curr_zp).abs()) as f32
+                    + (cand.gearbox.module_mm - orig_mod).abs() * 12.0
+                    + (cand.gearbox.profile_shift_sun - orig_xs).abs() * 4.0;
+
+                if rep.is_clean() {
+                    if best_clean.as_ref().is_none_or(|(c, _)| cost < *c) {
+                        best_clean = Some((cost, cand));
+                    }
+                } else if best_no_err.as_ref().is_none_or(|(c, _)| cost < *c) {
+                    best_no_err = Some((cost, cand));
+                }
+            }
+        }
+
+        if let Some((_, fixed)) = best_clean.or(best_no_err) {
+            *self = fixed;
+        } else {
+            let ratio = self.gearbox.gear_ratio().round().clamp(5.0, 10.0) as u32;
+            self.set_gear_ratio_step(ratio);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::design::{DesignPreset, validate_design};
+
+    #[test]
+    fn snap_gearbox_to_valid_resolves_errors_and_warnings() {
+        let cases = [
+            (17, 56, 3, true),
+            (10, 70, 4, true),
+            (12, 16, 3, true),
+            (16, 56, 3, false),
+        ];
+        for (zs, zp, np, auto_sync) in cases {
+            let mut d = DesignPreset::Qdd36R8.build();
+            d.gearbox.sun_teeth = zs;
+            d.gearbox.planet_teeth = zp;
+            d.gearbox.num_planets = np;
+            d.gearbox.auto_sync_ring_teeth = auto_sync;
+            if auto_sync {
+                d.sync_derived();
+            }
+            assert!(
+                !validate_design(&d).is_clean(),
+                "expected invalid test case ({zs}, {zp}, {np}, sync={auto_sync})"
+            );
+            d.snap_gearbox_to_valid();
+            let rep = validate_design(&d);
+            assert!(
+                rep.is_clean(),
+                "auto-fix left issues for ({zs}, {zp}, {np}): {:?}",
+                rep.issues
+            );
+        }
     }
 }

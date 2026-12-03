@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::camera::CameraOutputMode;
 use bevy::camera::visibility::RenderLayers;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
-use bevy::light::{DirectionalLightShadowMap, GeneratedEnvironmentMapLight};
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -27,42 +27,43 @@ pub fn setup_scene(
 ) {
     egui_global_settings.auto_create_primary_context = false;
 
-    // 1024px shadow map keeps GPU fill-rate light while rendering crisp technical shadows
-    commands.insert_resource(DirectionalLightShadowMap { size: 1024 });
+    // Single-cascade 512px shadow map focused around the ~10 cm actuator cuts shadow passes 4x
+    commands.insert_resource(DirectionalLightShadowMap { size: 512 });
 
-    // Balanced studio ambient on Chalk (#F4F3EE) paired with the filtered studio softbox IBL
+    // Balanced studio ambient on Chalk (#F4F3EE) paired with CPU-prefiltered studio softbox IBL
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.97, 0.96, 0.94),
-        brightness: 420.0,
+        brightness: 440.0,
         affects_lightmapped_meshes: true,
     });
 
+    let shadow_cascades = CascadeShadowConfigBuilder {
+        num_cascades: 1,
+        minimum_distance: 0.01,
+        maximum_distance: 1.0,
+        overlap_proportion: 0.0,
+        ..default()
+    }
+    .build();
+
     commands.spawn((
         DirectionalLight {
-            illuminance: 7_200.0,
+            illuminance: 7_400.0,
             color: Color::srgb(1.0, 0.98, 0.95),
             shadow_maps_enabled: true,
             ..default()
         },
+        shadow_cascades,
         Transform::from_xyz(0.38, 0.62, 0.42).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         DirectionalLight {
-            illuminance: 3_600.0,
+            illuminance: 3_800.0,
             color: Color::srgb(0.92, 0.95, 1.0),
             shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_xyz(-0.48, 0.30, 0.25).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 2_600.0,
-            color: Color::srgb(0.98, 0.95, 0.90),
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(0.0, -0.40, -0.45).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     let studio_env = build_studio_env_map(&mut images);
@@ -121,6 +122,7 @@ pub fn rebuild_assembly_meshes(
         return;
     }
     studio.mesh_dirty = false;
+    studio.mesh_rev = studio.mesh_rev.wrapping_add(1);
 
     for entity in &existing {
         commands.entity(entity).despawn();
@@ -208,9 +210,6 @@ pub fn rebuild_assembly_meshes(
                 ));
             }
         } else if part.role == PartRole::MagnetPoles {
-            // Individual N/S magnet pole instances so poles spin continuously even inside the cutaway bell
-            let (pole_mesh, pole_arc_deg) = build_single_magnet_pole(&studio.design);
-            let pole_handle = meshes.add(pole_mesh.to_bevy_mesh(34.0));
             let north_mat = materials.add(make_actuator_material(
                 rgba,
                 metallic,
@@ -232,25 +231,61 @@ pub fn rebuild_assembly_meshes(
             } else {
                 north_mat.clone()
             };
-            let total_poles = studio.design.motor.pole_pairs.clamp(6, 24) * 2;
-            for k in 0..total_poles {
-                let mat = if k % 2 == 0 {
-                    north_mat.clone()
-                } else {
-                    south_mat.clone()
-                };
+
+            if studio.cutaway {
+                // Individual N/S pole entities so poles spin smoothly through the cutaway bell arc
+                let (pole_mesh, pole_arc_deg) = build_single_magnet_pole(&studio.design);
+                let pole_handle = meshes.add(pole_mesh.to_bevy_mesh(34.0));
+                let total_poles = studio.design.motor.pole_pairs.clamp(6, 24) * 2;
+                for k in 0..total_poles {
+                    let mat = if k % 2 == 0 {
+                        north_mat.clone()
+                    } else {
+                        south_mat.clone()
+                    };
+                    commands.spawn((
+                        PartInstance {
+                            role: PartRole::MagnetPoles,
+                            attach_role: None,
+                            planet_index: None,
+                            winding_phase: None,
+                            magnet_pole: Some((k, total_poles, pole_arc_deg)),
+                        },
+                        Mesh3d(pole_handle.clone()),
+                        MeshMaterial3d(mat),
+                        Transform::default(),
+                    ));
+                }
+            } else {
+                // Full rotor view needs only 2 draw calls total (all North + all South poles)
+                let north_mesh = meshes.add(part.mesh.to_bevy_mesh(34.0));
                 commands.spawn((
                     PartInstance {
                         role: PartRole::MagnetPoles,
                         attach_role: None,
                         planet_index: None,
                         winding_phase: None,
-                        magnet_pole: Some((k, total_poles, pole_arc_deg)),
+                        magnet_pole: None,
                     },
-                    Mesh3d(pole_handle.clone()),
-                    MeshMaterial3d(mat),
+                    Mesh3d(north_mesh),
+                    MeshMaterial3d(north_mat),
                     Transform::default(),
                 ));
+                if let Some(sub) = part.submeshes.into_iter().next() {
+                    let south_mesh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
+                    commands.spawn((
+                        PartInstance {
+                            role: PartRole::MagnetPoles,
+                            attach_role: None,
+                            planet_index: None,
+                            winding_phase: None,
+                            magnet_pole: None,
+                        },
+                        Mesh3d(south_mesh),
+                        MeshMaterial3d(south_mat),
+                        Transform::default(),
+                    ));
+                }
             }
         } else {
             let mesh_handle = meshes.add(part.mesh.to_bevy_mesh(34.0));
@@ -316,8 +351,9 @@ pub fn step_simulation_and_animate(
     time: Res<Time>,
     mut studio: ResMut<StudioState>,
     mut prev_tex_on: Local<Option<bool>>,
+    mut last_mesh_rev: Local<u64>,
     mut materials: ResMut<Assets<ActuatorMaterial>>,
-    mut env_q: Query<&mut GeneratedEnvironmentMapLight, With<WorldCamera>>,
+    mut env_q: Query<&mut EnvironmentMapLight, With<WorldCamera>>,
     mut parts: Query<(
         &PartInstance,
         &MeshMaterial3d<ActuatorMaterial>,
@@ -340,10 +376,16 @@ pub fn step_simulation_and_animate(
         }
         *prev_tex_on = Some(studio.realistic_textures);
     }
+    let mesh_just_rebuilt = *last_mesh_rev != studio.mesh_rev;
+    if mesh_just_rebuilt {
+        *last_mesh_rev = studio.mesh_rev;
+    }
+
     let dt = time.delta_secs().min(0.05);
-    let design_clone = studio.design.clone();
+    let mut update_winding_colors = mesh_just_rebuilt || tex_changed;
 
     let pose = if let Some(mut tr) = studio.reset_transition.take() {
+        update_winding_colors = true;
         tr.elapsed_s += dt;
         let ease = tr.ease();
         let remain = 1.0 - ease;
@@ -357,7 +399,7 @@ pub fn step_simulation_and_animate(
         studio.visual_magnet_angle = tr.start_vis_mag + (tr.target_vis_mag - tr.start_vis_mag) * ease;
         studio.visual_elec_phase = tr.start_vis_elec * remain;
 
-        let pose = tr.sample_pose(&design_clone);
+        let pose = tr.sample_pose(&studio.design);
         if tr.elapsed_s >= tr.duration_s {
             studio.testbench.reset();
             studio.visual_magnet_angle = 0.0;
@@ -367,9 +409,14 @@ pub fn step_simulation_and_animate(
         }
         pose
     } else {
-        studio.testbench.step(&design_clone, dt);
+        {
+            let s = &mut *studio;
+            s.testbench
+                .step_with_summary(&s.design, &s.validation, &s.performance, dt);
+        }
         let motor_omega = studio.testbench.output_vel_rad_s * studio.design.gearbox.gear_ratio();
         if studio.testbench.playing {
+            update_winding_colors = true;
             let total_poles = (studio.design.motor.pole_pairs.clamp(6, 24) * 2) as f32;
             // Max ~10 poles/sec visually (~0.17 pole pitch per 60Hz frame) -> smooth directional motion
             let max_vis_rotor_omega = (10.0 * std::f32::consts::TAU / total_poles).max(0.6);
@@ -405,35 +452,34 @@ pub fn step_simulation_and_animate(
         let motion_role = inst.attach_role.unwrap_or(inst.role);
         let explode_y_m = motion_role.explode_z_mm() * explode * 0.001;
 
+        let mut target_pos = Vec3::new(0.0, explode_y_m, 0.0);
+        let mut target_rot = Quat::IDENTITY;
+
         match motion_role {
             PartRole::SunGear => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
-                tf.rotation = Quat::from_rotation_y(pose.sun_angle_rad);
+                target_rot = Quat::from_rotation_y(pose.sun_angle_rad);
             }
             PartRole::RotorBell => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
-                tf.rotation = if studio.cutaway {
-                    Quat::IDENTITY
-                } else {
-                    Quat::from_rotation_y(pose.rotor_angle_rad)
-                };
+                if !studio.cutaway {
+                    target_rot = Quat::from_rotation_y(pose.rotor_angle_rad);
+                }
             }
             PartRole::MagnetPoles => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
                 if let Some((k, total, pole_arc_deg)) = inst.magnet_pole {
                     let base_ang = std::f32::consts::TAU * (k as f32) / (total.max(1) as f32);
                     let ang = (base_ang + magnet_rotor_angle).rem_euclid(std::f32::consts::TAU);
-                    tf.rotation = Quat::from_rotation_y(ang);
+                    target_rot = Quat::from_rotation_y(ang);
                     if studio.cutaway {
                         let pole_arc_rad = pole_arc_deg.to_radians();
                         visible &= ang >= 0.02 && (ang + pole_arc_rad) <= (cutaway_rad - 0.02);
                     }
+                } else {
+                    target_rot = Quat::from_rotation_y(pose.rotor_angle_rad);
                 }
             }
             PartRole::CopperWindings => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
-                tf.rotation = Quat::IDENTITY;
-                if let Some(ph) = inst.winding_phase
+                if update_winding_colors
+                    && let Some(ph) = inst.winding_phase
                     && let Some(mut mat) = materials.get_mut(&mat_id.0)
                 {
                     // Smooth natural copper -> warm energized amber pulse (0..1)
@@ -451,30 +497,36 @@ pub fn step_simulation_and_animate(
             PartRole::PlanetGear => {
                 let idx = inst.planet_index.unwrap_or(0) as usize;
                 if let Some(p) = pose.planets.get(idx) {
-                    tf.translation = Vec3::new(p.x_mm * 0.001, explode_y_m, -p.y_mm * 0.001);
-                    tf.rotation = Quat::from_rotation_y(p.world_spin_rad);
+                    target_pos = Vec3::new(p.x_mm * 0.001, explode_y_m, -p.y_mm * 0.001);
+                    target_rot = Quat::from_rotation_y(p.world_spin_rad);
                 }
             }
             PartRole::PlanetCarrier => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
-                tf.rotation = Quat::from_rotation_y(pose.carrier_angle_rad);
+                target_rot = Quat::from_rotation_y(pose.carrier_angle_rad);
             }
             PartRole::RingHousing
             | PartRole::Bearings
             | PartRole::Fasteners
             | PartRole::StatorCore
             | PartRole::DriverBoard
-            | PartRole::RearEndbell => {
-                tf.translation = Vec3::new(0.0, explode_y_m, 0.0);
-                tf.rotation = Quat::IDENTITY;
-            }
+            | PartRole::RearEndbell => {}
         }
 
-        *vis = if visible {
+        if tf.as_ref().translation.distance_squared(target_pos) > 1e-10 {
+            tf.translation = target_pos;
+        }
+        if !tf.as_ref().rotation.abs_diff_eq(target_rot, 1e-5) {
+            tf.rotation = target_rot;
+        }
+
+        let target_vis = if visible {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
+        if *vis.as_ref() != target_vis {
+            *vis = target_vis;
+        }
     }
 }
 
