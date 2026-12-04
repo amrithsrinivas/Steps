@@ -20,8 +20,9 @@ use state::{
 use theme::install_fonts_and_theme;
 use ui::studio_ui_system;
 use viewport::{
-    draw_reference_grid, enforce_landscape_window_constraints, manage_power_mode,
-    orbit_camera_system, rebuild_assembly_meshes, setup_scene, step_simulation_and_animate,
+    draw_reference_grid, enforce_landscape_window_constraints, hover_part_picking_system,
+    manage_power_mode, orbit_camera_system, rebuild_assembly_meshes, setup_scene,
+    step_simulation_and_animate,
 };
 
 fn configure_egui_theme_startup(
@@ -78,6 +79,7 @@ pub fn run() {
                 rebuild_assembly_meshes,
                 step_simulation_and_animate,
                 orbit_camera_system,
+                hover_part_picking_system,
                 draw_reference_grid,
                 manage_power_mode,
             )

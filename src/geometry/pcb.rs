@@ -1,8 +1,43 @@
-use crate::design::ActuatorDesign;
+use glam::Vec2;
 
-use super::extrude::{revolved_solid_axis, sweep_profile_arc_rz};
+use crate::design::{ActuatorDesign, validate_design};
+
+use super::brep::{CadContour2D, DxfDrawingSpec, PartCadSpec};
+use super::extrude::{
+    circle_contour, extrude_multi_hole_region, revolved_solid_axis, sweep_profile_arc_rz,
+};
 use super::parts::{GeneratedPart, PartRole, SubMesh, rotate_mesh_z};
 use super::tri_mesh::TriMesh;
+
+pub fn stator_tower_outer_radius_mm(design: &ActuatorDesign, cots_rotor_brg_od_mm: f32) -> f32 {
+    let m = &design.motor;
+    let max_in = (0.5 * m.effective_inner_bore_mm() - 0.15).max(5.8);
+    let min_brg = 0.5 * cots_rotor_brg_od_mm + 1.4;
+    // Monotonic rear tower OD matches stator bore while preserving >= 9.2 mm annular radial PCB room
+    max_in.max(min_brg)
+}
+
+pub fn pcb_mechanical_layout(
+    design: &ActuatorDesign,
+    housing_inner_r: f32,
+) -> (f32, f32, f32, [f32; 3]) {
+    let m = &design.motor;
+    let pcb_or = (housing_inner_r - 1.5)
+        .min(0.5 * m.stator_od_mm + 1.0)
+        .max(18.0);
+    let rep = validate_design(design);
+    let tower_or = stator_tower_outer_radius_mm(design, rep.cots.rotor_bearing.od_mm);
+    let pcb_ir = (tower_or + 0.55)
+        .min((pcb_or - 9.2).max(6.2))
+        .max(0.5 * rep.cots.rotor_bearing.od_mm + 1.6);
+    let mount_r = (pcb_or - 3.4).max(pcb_ir + 3.2).min(pcb_or - 2.4);
+    let angles_rad = [
+        24.0_f32.to_radians(),
+        150.0_f32.to_radians(),
+        328.0_f32.to_radians(),
+    ];
+    (pcb_or, pcb_ir, mount_r, angles_rad)
+}
 
 /// Build a closed, watertight chamfered-top IC / SMD body prism spanning `[0, height]`
 /// centered at the origin in XY.
@@ -236,21 +271,26 @@ pub fn build_driver_board_part(
     z_pcb_top: f32,
     driver_bay_mm: f32,
 ) -> GeneratedPart {
-    let m = &design.motor;
-    let pcb_or = (housing_inner_r - 1.5)
-        .min(0.5 * m.stator_od_mm + 1.0)
-        .max(18.0);
-    let scale = (pcb_or / 36.0).clamp(0.65, 1.5);
+    let (pcb_or, pcb_ir, mount_r, mount_angles) = pcb_mechanical_layout(design, housing_inner_r);
+    let ann_w = (pcb_or - pcb_ir).max(8.5);
+    let scale = (pcb_or / 36.0).min(ann_w / 16.5).clamp(0.50, 1.35);
+    let lerp_r = |f: f32| -> f32 { pcb_ir + f * ann_w };
 
-    // 1. Matte dark emerald-slate FR4 substrate disc with chamfered edge
-    let pcb_chamfer = 0.28;
-    let pcb_rings = [
-        (pcb_or - pcb_chamfer, z_pcb_bot),
-        (pcb_or, z_pcb_bot + pcb_chamfer),
-        (pcb_or, z_pcb_top - pcb_chamfer),
-        (pcb_or - pcb_chamfer, z_pcb_top),
-    ];
-    let pcb_mesh = revolved_solid_axis(0.0, 0.0, z_pcb_bot, z_pcb_top, &pcb_rings, 64);
+    // 1. Matte dark emerald-slate annular FR4 substrate clearing central stator tower + 3x M2.5 mounting holes
+    let outer_loop = circle_contour(pcb_or, 64);
+    let hole_r = 1.45_f32; // M2.5 H13 clearance (2.9 mm / 2)
+    let mut all_cutouts: Vec<Vec<Vec2>> = vec![circle_contour(pcb_ir, 44)];
+    for &a in &mount_angles {
+        let cx = mount_r * a.cos();
+        let cy = mount_r * a.sin();
+        all_cutouts.push(
+            circle_contour(hole_r, 16)
+                .into_iter()
+                .map(|p| Vec2::new(p.x + cx, p.y + cy))
+                .collect(),
+        );
+    }
+    let pcb_mesh = extrude_multi_hole_region(&outer_loop, &all_cutouts, z_pcb_bot, z_pcb_top, 0.0, 1);
 
     // SubMesh accumulators grouped cleanly by PBR material
     let mut gold_copper = TriMesh::empty();
@@ -268,14 +308,20 @@ pub fn build_driver_board_part(
     // -------------------------------------------------------------------------
     // A. ENIG Gold Copper Bus Rings, Phase Lands, Via Stitching & Phase Posts
     // -------------------------------------------------------------------------
-    // Concentric split V+ & GND power bus arcs on bottom layer
-    let gnd_arc = copper_trace_arc(pcb_or * 0.27, pcb_or * 0.34, tr_bot_z0, tr_bot_z1, 0.2, 310.0, 32);
+    // Concentric split V+ & GND power bus arcs strictly inside annulus (pcb_ir .. pcb_or)
+    let gnd_in = lerp_r(0.05);
+    let gnd_out = lerp_r(0.14).max(gnd_in + 0.6);
+    let gnd_arc = copper_trace_arc(gnd_in, gnd_out, tr_bot_z0, tr_bot_z1, 0.2, 310.0, 32);
     gold_copper.append_translated(&gnd_arc, [0.0, 0.0, 0.0]);
-    let vbus_arc = copper_trace_arc(pcb_or * 0.72, pcb_or * 0.80, tr_bot_z0, tr_bot_z1, 0.35, 250.0, 28);
+    let vbus_in = lerp_r(0.66);
+    let vbus_out = lerp_r(0.76).max(vbus_in + 0.6);
+    let vbus_arc = copper_trace_arc(vbus_in, vbus_out, tr_bot_z0, tr_bot_z1, 0.35, 250.0, 28);
     gold_copper.append_translated(&vbus_arc, [0.0, 0.0, 0.0]);
 
-    // Top-side magnetic encoder gold guard ring + grounding collar
-    let top_guard = copper_trace_arc(pcb_or * 0.20, pcb_or * 0.26, tr_top_z0, tr_top_z1, 0.0, 340.0, 28);
+    // Top-side ENIG guard ring encircling central stator tower cutout
+    let guard_in = lerp_r(0.03);
+    let guard_out = lerp_r(0.11).max(guard_in + 0.5);
+    let top_guard = copper_trace_arc(guard_in, guard_out, tr_top_z0, tr_top_z1, 0.0, 340.0, 28);
     gold_copper.append_translated(&top_guard, [0.0, 0.0, 0.0]);
 
     // Edge stitching ENIG gold micro-via pads around circumference (20 pads top + bot)
@@ -293,21 +339,57 @@ pub fn build_driver_board_part(
         gold_copper.append_translated(&vp_t, [0.0, 0.0, 0.0]);
         gold_copper.append_translated(&vp_b, [0.0, 0.0, 0.0]);
     }
+    // ENIG ground mounting rings around 3x M2.5 standoff holes (annular pads leaving bore open)
+    for &ma in &mount_angles {
+        let mx = mount_r * ma.cos();
+        let my = mount_r * ma.sin();
+        let pad_out: Vec<Vec2> = circle_contour(hole_r + 1.15, 16)
+            .into_iter()
+            .map(|p| Vec2::new(p.x + mx, p.y + my))
+            .collect();
+        let pad_in: Vec<Vec2> = circle_contour(hole_r + 0.04, 16)
+            .into_iter()
+            .map(|p| Vec2::new(p.x + mx, p.y + my))
+            .collect();
+        gold_copper.append_translated(
+            &extrude_multi_hole_region(
+                &pad_out,
+                std::slice::from_ref(&pad_in),
+                tr_top_z0,
+                tr_top_z1,
+                0.0,
+                1,
+            ),
+            [0.0, 0.0, 0.0],
+        );
+        gold_copper.append_translated(
+            &extrude_multi_hole_region(&pad_out, &[pad_in], tr_bot_z0, tr_bot_z1, 0.0, 1),
+            [0.0, 0.0, 0.0],
+        );
+    }
 
     // -------------------------------------------------------------------------
-    // B. Top-side Magnetic Encoder IC & Bottom Central LQFP-48 MCU + Crystal Can
+    // B. Annular Off-Axis Magnetic/Hall Encoder IC & Underside LQFP-48 MCU + Crystal Can
     // -------------------------------------------------------------------------
-    // Magnetic encoder QFN on top shaft axis
-    let enc_w = 5.4 * scale;
-    let enc_ic = smd_chamfered_box(0.0, 0.0, enc_w, enc_w, z_pcb_top - 0.02, 1.05, false, 0.0, 0.25, 0.20);
+    // Encoder sensor IC mounted radially beside center stator tower
+    let enc_w = (3.4 * scale).min(ann_w * 0.28).max(1.8);
+    let r_enc = lerp_r(0.24);
+    let enc_ang = (212.0_f32).to_radians();
+    let enc_cx = r_enc * enc_ang.cos();
+    let enc_cy = r_enc * enc_ang.sin();
+    let enc_ic = smd_chamfered_box(enc_cx, enc_cy, enc_w, enc_w, z_pcb_top - 0.02, 0.95, false, enc_ang, 0.20, 0.18);
     ic_packages.append_translated(&enc_ic, [0.0, 0.0, 0.0]);
-    let enc_pad = smd_chamfered_box(0.0, 0.0, enc_w + 0.9 * scale, enc_w + 0.9 * scale, z_pcb_top - 0.02, 0.14, false, 0.0, 0.25, 0.03);
+    let enc_pad = smd_chamfered_box(enc_cx, enc_cy, enc_w + 0.6 * scale, enc_w + 0.6 * scale, z_pcb_top - 0.02, 0.14, false, enc_ang, 0.20, 0.03);
     gold_copper.append_translated(&enc_pad, [0.0, 0.0, 0.0]);
 
-    // Central LQFP-48 MCU on underside (45-deg orientation) + 48 metallic silver gull-wing pins
-    let mcu_w = 7.8 * scale;
-    let mcu_rot = std::f32::consts::FRAC_PI_4;
-    let mcu_body = smd_chamfered_box(0.0, 0.0, mcu_w, mcu_w, z_pcb_bot + 0.02, 1.35, true, mcu_rot, 0.35, 0.25);
+    // Annular LQFP-48 MCU placed on clear bottom sector (212 deg) away from JST-GH (296 deg) & XT30 (180 deg)
+    let mcu_w = (5.0 * scale).min(ann_w * 0.36).max(2.4);
+    let mcu_r = lerp_r(0.45);
+    let mcu_sec_ang = (212.0_f32).to_radians();
+    let mcu_cx = mcu_r * mcu_sec_ang.cos();
+    let mcu_cy = mcu_r * mcu_sec_ang.sin();
+    let mcu_rot = mcu_sec_ang + std::f32::consts::FRAC_PI_4;
+    let mcu_body = smd_chamfered_box(mcu_cx, mcu_cy, mcu_w, mcu_w, z_pcb_bot + 0.02, 1.30, true, mcu_rot, 0.28, 0.22);
     ic_packages.append_translated(&mcu_body, [0.0, 0.0, 0.0]);
 
     // Pin-1 white fiducial dot on MCU top surface
@@ -315,15 +397,15 @@ pub fn build_driver_board_part(
     let p1_lx = -0.34 * mcu_w;
     let p1_ly = -0.34 * mcu_w;
     let p1_dot = smd_chamfered_box(
-        p1_lx * cm - p1_ly * sm,
-        p1_lx * sm + p1_ly * cm,
-        0.75 * scale,
-        0.75 * scale,
-        z_pcb_bot - 1.31,
+        mcu_cx + p1_lx * cm - p1_ly * sm,
+        mcu_cy + p1_lx * sm + p1_ly * cm,
+        0.65 * scale,
+        0.65 * scale,
+        z_pcb_bot - 1.26,
         0.10,
         true,
         mcu_rot,
-        0.2,
+        0.15,
         0.02,
     );
     silkscreen_accents.append_translated(&p1_dot, [0.0, 0.0, 0.0]);
@@ -336,15 +418,15 @@ pub fn build_driver_board_part(
         let (ss, cs) = side_ang.sin_cos();
         for l_i in 0..leads_per_side {
             let frac = (l_i as f32 / (leads_per_side - 1) as f32) - 0.5;
-            let lx = 0.5 * mcu_w + 0.38 * scale;
+            let lx = 0.5 * mcu_w + 0.34 * scale;
             let ly = frac * pitch_span;
-            let gx = lx * cs - ly * ss;
-            let gy = lx * ss + ly * cs;
+            let gx = mcu_cx + lx * cs - ly * ss;
+            let gy = mcu_cy + lx * ss + ly * cs;
             let lead = smd_chamfered_box(
                 gx,
                 gy,
-                1.05 * scale,
-                0.30 * scale,
+                0.85 * scale,
+                0.26 * scale,
                 z_pcb_bot + 0.02,
                 0.55,
                 true,
@@ -356,9 +438,9 @@ pub fn build_driver_board_part(
         }
     }
 
-    // Quartz crystal oscillator metallic silver can cleanly nestled between MCU & power bay
+    // Quartz crystal oscillator metallic silver can cleanly nestled on clear annular sector
     let xtal_ang = (150.0_f32).to_radians();
-    let xtal_r = pcb_or * 0.35;
+    let xtal_r = lerp_r(0.32);
     let xtal = smd_chamfered_box(
         xtal_r * xtal_ang.cos(),
         xtal_r * xtal_ang.sin(),
@@ -386,13 +468,13 @@ pub fn build_driver_board_part(
         let ty = ca;
 
         // Radial gold motor phase trace arm from FET pair outward to motor wire pad
-        let pad_r = pcb_or * 0.84;
-        let arm_r = pcb_or * 0.67;
+        let pad_r = lerp_r(0.82);
+        let arm_r = lerp_r(0.54);
         let phase_arm = smd_chamfered_box(
             arm_r * ca,
             arm_r * sa,
-            pcb_or * 0.34,
-            4.8 * scale,
+            ann_w * 0.42,
+            4.2 * scale,
             z_pcb_bot + 0.02,
             0.14,
             true,
@@ -422,7 +504,7 @@ pub fn build_driver_board_part(
         gold_copper.append_translated(&post, [0.0, 0.0, 0.0]);
 
         // High-side & low-side paired DFN MOSFET packages + silver drain/source solder tabs
-        let r_fet = pcb_or * 0.53;
+        let r_fet = lerp_r(0.46);
         for &lat in &[-3.0 * scale, 3.0 * scale] {
             let fx = r_fet * ca + lat * tx;
             let fy = r_fet * sa + lat * ty;
@@ -449,7 +531,7 @@ pub fn build_driver_board_part(
         }
 
         // Low-ohm SMD current-sense shunt resistor radial-inward of the FET pair
-        let r_shunt = pcb_or * 0.39;
+        let r_shunt = lerp_r(0.22);
         let shunt_x = r_shunt * ca;
         let shunt_y = r_shunt * sa;
         let shunt_body = smd_chamfered_box(
@@ -482,7 +564,7 @@ pub fn build_driver_board_part(
         }
 
         // Pair of 1206 MLCC ceramic decoupling capacitors flanking the half-bridge on the DC bus
-        let r_mlcc = pcb_or * 0.74;
+        let r_mlcc = lerp_r(0.68);
         for &m_lat in &[-4.4 * scale, 4.4 * scale] {
             let mx = r_mlcc * ca + m_lat * tx;
             let my = r_mlcc * sa + m_lat * ty;
@@ -521,10 +603,10 @@ pub fn build_driver_board_part(
     // D. DC-Link Stepped Electrolytic Bulk Capacitors (Cobalt Sleeve + Aluminum Vent Top)
     // -------------------------------------------------------------------------
     let cap_h = (driver_bay_mm * 0.62).clamp(3.8, 6.2);
-    let cap_r = (3.7 * scale).clamp(2.4, 5.0);
+    let cap_r = (3.4 * scale).min(ann_w * 0.24).clamp(1.9, 4.8);
     for a_deg in [44.0_f32, 66.0, 88.0] {
         let a = a_deg.to_radians();
-        let r_cap = pcb_or * 0.63;
+        let r_cap = lerp_r(0.55);
         let cx = r_cap * a.cos();
         let cy = r_cap * a.sin();
         let cz1 = z_pcb_bot + 0.02;
@@ -549,13 +631,13 @@ pub fn build_driver_board_part(
         silver_leads.append_translated(&vent, [0.0, 0.0, 0.0]);
     }
 
-    // Buck regulator power inductor & CAN transceiver IC in data corner
-    let can_ic_ang = (272.0_f32).to_radians();
+    // Buck regulator power inductor & CAN transceiver IC in data corner (266 deg)
+    let can_ic_ang = (266.0_f32).to_radians();
     let can_ic = smd_chamfered_box(
-        pcb_or * 0.44 * can_ic_ang.cos(),
-        pcb_or * 0.44 * can_ic_ang.sin(),
-        4.2 * scale,
-        3.2 * scale,
+        lerp_r(0.30) * can_ic_ang.cos(),
+        lerp_r(0.30) * can_ic_ang.sin(),
+        4.0 * scale,
+        3.0 * scale,
         z_pcb_bot + 0.02,
         1.15,
         true,
@@ -570,7 +652,7 @@ pub fn build_driver_board_part(
     // -------------------------------------------------------------------------
     let conn_h = (driver_bay_mm * 0.58).clamp(3.6, 5.8);
     let xt_ang = 180.0_f32.to_radians();
-    let xt_r = pcb_or * 0.66;
+    let xt_r = lerp_r(0.54);
     let xt_cx = xt_r * xt_ang.cos();
     let xt_cy = xt_r * xt_ang.sin();
     let xt_rot = xt_ang + std::f32::consts::FRAC_PI_2;
@@ -605,7 +687,7 @@ pub fn build_driver_board_part(
 
     // Hollow JST-GH 4-pin white CAN header shroud + 4 tiny silver contact pins inside
     let can_ang = 296.0_f32.to_radians();
-    let can_r = pcb_or * 0.68;
+    let can_r = lerp_r(0.56);
     let can_cx = can_r * can_ang.cos();
     let can_cy = can_r * can_ang.sin();
     let can_rot = can_ang + std::f32::consts::FRAC_PI_2;
@@ -646,6 +728,35 @@ pub fn build_driver_board_part(
         silver_leads.append_translated(&post, [0.0, 0.0, 0.0]);
     }
 
+    let pcb_dxf = DxfDrawingSpec {
+        file_stem: "pcb_mechanical_outline".to_string(),
+        title: format!(
+            "{} Annular Driver PCB Keepout (OD {:.2} / ID {:.2} mm, 3x M2.5 @ R{:.2} mm)",
+            design.name,
+            pcb_or * 2.0,
+            pcb_ir * 2.0,
+            mount_r
+        ),
+        outer_contours: vec![CadContour2D::circle(0.0, 0.0, pcb_or as f64, 72, "CUT_OUTER")],
+        inner_contours: vec![CadContour2D::circle(0.0, 0.0, pcb_ir as f64, 48, "CUT_OUTER")],
+        hole_circles: mount_angles
+            .iter()
+            .map(|&a| {
+                (
+                    (mount_r * a.cos()) as f64,
+                    (mount_r * a.sin()) as f64,
+                    hole_r as f64,
+                    "CUT_HOLES",
+                )
+            })
+            .collect(),
+        notes: vec![
+            format!("Annular FR4 Board: OD {:.2} mm x ID {:.2} mm x 1.6 mm thick", pcb_or * 2.0, pcb_ir * 2.0),
+            format!("Central bore clears RearEndbell stator & {} bearing tower", design.name),
+            "Mechanical Outline DXF Only - Electrical Routing Out of Scope".to_string(),
+        ],
+    };
+
     GeneratedPart {
         role: PartRole::DriverBoard,
         name: PartRole::DriverBoard.display_name().to_string(),
@@ -653,6 +764,13 @@ pub fn build_driver_board_part(
         pbr: ([0.11, 0.14, 0.12, 1.0], 0.06, 0.72), // Matte dark emerald-slate solder mask FR4
         hex_color: "#1C241F".to_string(),
         printable_for_stl: false,
+        fab_note: "Mechanical Outline DXF Only (Electronics Excluded)",
+        cad_spec: Some(PartCadSpec {
+            extrusions: Vec::new(),
+            revolutions: Vec::new(),
+            dxf_drawings: vec![pcb_dxf],
+            ..PartCadSpec::default()
+        }),
         submeshes: vec![
             SubMesh {
                 label: "ENIG Gold Copper Traces & Pads".to_string(),

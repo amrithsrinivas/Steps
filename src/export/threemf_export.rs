@@ -128,6 +128,10 @@ pub fn export_assembly_3mf_bytes(
                 pose.orbiting_elements
                     .get(s_idx + 1)
                     .map(pose_to_3mf_matrix)
+            } else if part.role == PartRole::Bearings {
+                pose.orbiting_elements
+                    .get(s_idx)
+                    .map(pose_to_3mf_matrix)
             } else {
                 None
             };

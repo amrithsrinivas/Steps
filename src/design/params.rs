@@ -649,6 +649,15 @@ pub struct MotorParams {
     pub stator_topology: StatorTopology,
     /// Motor velocity constant in RPM per Volt (no-load).
     pub kv_rpm_per_v: f32,
+    /// Number of winding turns per tooth/coil (`0` = solve automatically for target Kv).
+    #[serde(default = "default_turns_per_coil")]
+    pub turns_per_coil: u32,
+    /// Parallel winding circuits (`1` = 1Y series, `2` = 2Y parallel delta/star split).
+    #[serde(default = "default_one_u32")]
+    pub winding_parallel_paths: u32,
+    /// Couple winding geometry & flux model automatically to Kv, R_ph, L_ph, and R_th.
+    #[serde(default)]
+    pub auto_sync_emag: bool,
     /// Single-phase resistance in Ohms (line-to-line is 2 * R_ph).
     pub phase_resistance_ohm: f32,
     /// Single-phase inductance in microhenries.
@@ -686,7 +695,7 @@ impl MotorParams {
     /// Axial envelope height required inside the rotor bell (lamination stack + top/bot overhangs + end clearance).
     pub fn rotor_bell_height_mm(&self) -> f32 {
         let ovh = self.stator_topology.axial_overhang_mm();
-        self.stator_height_mm + (ovh * 2.0 + 4.4).max(5.8)
+        self.stator_height_mm + (ovh * 2.0 + 6.4).max(7.4)
     }
 
     /// Clear inner bore available inside stator & inner toroidal windings for the rear bearing hub.
@@ -713,6 +722,9 @@ pub struct HousingParams {
     pub axial_clearance_mm: f32,
     /// Cutaway sweep angle in degrees (used when cutaway view is enabled).
     pub cutaway_arc_deg: f32,
+    /// Configured rear endbell outer flange diameter in mm (`<= 0.5` = Auto flush with barrel mounting flange).
+    #[serde(default)]
+    pub endbell_od_mm: f32,
 }
 
 /// High-level build style presets for approachable CAD configuration.
@@ -735,6 +747,333 @@ impl BuildStyle {
     }
 }
 
+impl Default for HousingParams {
+    fn default() -> Self {
+        Self {
+            wall_thickness_mm: 5.5,
+            flange_thickness_mm: 5.0,
+            mounting_bolt_count: 6,
+            mounting_bolt_dia_mm: 4.0,
+            output_bolt_count: 6,
+            output_bolt_circle_mm: 40.0,
+            output_bolt_dia_mm: 4.0,
+            axial_clearance_mm: 1.2,
+            cutaway_arc_deg: 225.0,
+            endbell_od_mm: 0.0,
+        }
+    }
+}
+
+/// Engineering mode controlling COTS catalog snapping & strict DFM gating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EngineeringMode {
+    #[default]
+    CotsSnapped,
+    CustomUnconstrained,
+}
+
+impl EngineeringMode {
+    pub const ALL: [Self; 2] = [Self::CotsSnapped, Self::CustomUnconstrained];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CotsSnapped => "COTS Snapped (ISO/DIN)",
+            Self::CustomUnconstrained => "Custom Unconstrained",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::CotsSnapped => "COTS LOCK",
+            Self::CustomUnconstrained => "FREE CAD",
+        }
+    }
+}
+
+/// Target shop fabrication process for custom manufactured mechanical parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FabricationProcess {
+    #[default]
+    Cnc3AxisAndEdm,
+    FdmPolymer,
+    SlsMjfNylon,
+    DmlsMetal,
+}
+
+impl FabricationProcess {
+    pub const ALL: [Self; 4] = [
+        Self::Cnc3AxisAndEdm,
+        Self::FdmPolymer,
+        Self::SlsMjfNylon,
+        Self::DmlsMetal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cnc3AxisAndEdm => "CNC Lathe/Mill + Wire-EDM",
+            Self::FdmPolymer => "FDM / FFF 3D Print",
+            Self::SlsMjfNylon => "SLS / MJF PA12 Print",
+            Self::DmlsMetal => "DMLS Metal 3D Print",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Cnc3AxisAndEdm => "CNC+EDM",
+            Self::FdmPolymer => "FDM",
+            Self::SlsMjfNylon => "SLS/MJF",
+            Self::DmlsMetal => "DMLS",
+        }
+    }
+
+    pub fn is_printed(self) -> bool {
+        !matches!(self, Self::Cnc3AxisAndEdm)
+    }
+
+    pub fn min_wall_ligament_mm(self) -> f32 {
+        match self {
+            Self::Cnc3AxisAndEdm | Self::DmlsMetal => 1.35,
+            Self::SlsMjfNylon => 1.85,
+            Self::FdmPolymer => 2.25,
+        }
+    }
+}
+
+/// Source strategy for electromagnetic motor internals (not exported as custom-turned fab parts).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum MotorSourceMode {
+    #[default]
+    CustomLaminationDxf,
+    FramelessCotsKit {
+        kit_sku: String,
+    },
+}
+
+impl MotorSourceMode {
+    pub fn is_frameless_kit(&self) -> bool {
+        matches!(self, Self::FramelessCotsKit { .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::CustomLaminationDxf => "Stator Lamination DXF + Magnets",
+            Self::FramelessCotsKit { .. } => "COTS Frameless Motor Kit",
+        }
+    }
+}
+
+/// Threaded hole preparation standard in housing and output carrier parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThreadPrep {
+    #[default]
+    AutoFromMaterial,
+    IsoDirectTap,
+    HelicoilInsert,
+    HeatSetBrassInsert,
+}
+
+impl ThreadPrep {
+    pub const ALL: [Self; 4] = [
+        Self::AutoFromMaterial,
+        Self::IsoDirectTap,
+        Self::HelicoilInsert,
+        Self::HeatSetBrassInsert,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoFromMaterial => "Auto (Mat-Matched)",
+            Self::IsoDirectTap => "ISO M-Tap Drill",
+            Self::HelicoilInsert => "Helicoil STI Insert",
+            Self::HeatSetBrassInsert => "Heat-Set Brass Insert",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_turns_per_coil() -> u32 {
+    12
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+fn default_back_iron() -> f32 {
+    2.2
+}
+
+fn default_moment_arm() -> f32 {
+    150.0
+}
+
+fn default_enc_mag_dia() -> f32 {
+    6.0
+}
+
+fn default_enc_mag_h() -> f32 {
+    2.5
+}
+
+/// Process selection per custom mechanical part, respecting geometric feasibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PartFabMethod {
+    #[default]
+    CncMillTurn,
+    WireEdm,
+    StampedOrLaserSheet,
+    Print3D,
+}
+
+impl PartFabMethod {
+    pub const ALL: [Self; 4] = [
+        Self::CncMillTurn,
+        Self::WireEdm,
+        Self::StampedOrLaserSheet,
+        Self::Print3D,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CncMillTurn => "CNC Turn / 3-Axis Mill",
+            Self::WireEdm => "Wire-EDM (2D Precision Cut)",
+            Self::StampedOrLaserSheet => "Sheet Stamping / Fiber Laser",
+            Self::Print3D => "3D Print (FDM/SLS/DMLS)",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::CncMillTurn => "CNC",
+            Self::WireEdm => "EDM",
+            Self::StampedOrLaserSheet => "STAMP/LASER",
+            Self::Print3D => "3D-PRINT",
+        }
+    }
+}
+
+/// Per-part process matrix tracking machined, Wire-EDM, stamped, or printed fabrication routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartProcessMatrix {
+    pub ring_housing: PartFabMethod,
+    pub ring_insert: PartFabMethod,
+    pub planet_carrier: PartFabMethod,
+    pub sun_or_cam: PartFabMethod,
+    pub planet_or_disc: PartFabMethod,
+    pub rotor_bell: PartFabMethod,
+    pub rear_endbell: PartFabMethod,
+}
+
+impl Default for PartProcessMatrix {
+    fn default() -> Self {
+        Self::from_global(FabricationProcess::Cnc3AxisAndEdm)
+    }
+}
+
+impl PartProcessMatrix {
+    pub fn from_global(process: FabricationProcess) -> Self {
+        match process {
+            FabricationProcess::Cnc3AxisAndEdm => Self {
+                ring_housing: PartFabMethod::CncMillTurn,
+                ring_insert: PartFabMethod::WireEdm,
+                planet_carrier: PartFabMethod::CncMillTurn,
+                sun_or_cam: PartFabMethod::WireEdm,
+                planet_or_disc: PartFabMethod::WireEdm,
+                rotor_bell: PartFabMethod::CncMillTurn,
+                rear_endbell: PartFabMethod::CncMillTurn,
+            },
+            FabricationProcess::FdmPolymer
+            | FabricationProcess::SlsMjfNylon
+            | FabricationProcess::DmlsMetal => Self {
+                ring_housing: PartFabMethod::Print3D,
+                ring_insert: PartFabMethod::Print3D,
+                planet_carrier: PartFabMethod::Print3D,
+                sun_or_cam: PartFabMethod::Print3D,
+                planet_or_disc: PartFabMethod::Print3D,
+                rotor_bell: PartFabMethod::Print3D,
+                rear_endbell: PartFabMethod::Print3D,
+            },
+        }
+    }
+}
+
+/// Manufacturing configuration controlling COTS snapping, split tooling access, and print offsets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManufacturingParams {
+    #[serde(default)]
+    pub engineering_mode: EngineeringMode,
+    #[serde(default)]
+    pub fabrication_process: FabricationProcess,
+    #[serde(default)]
+    pub motor_source: MotorSourceMode,
+    #[serde(default)]
+    pub thread_prep: ThreadPrep,
+    #[serde(default = "default_true")]
+    pub split_ring_housing: bool,
+    /// Snap rotor poles to commodity flat sintered N52SH block magnets.
+    #[serde(default = "default_true")]
+    pub use_standard_block_magnets: bool,
+    /// Steel magnetic flux-return wall thickness behind rotor magnets (mm).
+    #[serde(default = "default_back_iron")]
+    pub rotor_back_iron_thickness_mm: f32,
+    /// Design cantilever load moment arm for output bearing L10h / tilting calculation (mm).
+    #[serde(default = "default_moment_arm")]
+    pub load_moment_arm_mm: f32,
+    /// Per-part fabrication process selection (CNC vs Wire-EDM vs Stamped vs 3D Print).
+    #[serde(default)]
+    pub part_processes: Option<PartProcessMatrix>,
+    /// Outward radial XY contour offset applied ONLY to printed STL/3MF exports (mm).
+    #[serde(default)]
+    pub xy_contour_comp_mm: f32,
+    /// Additional diameter expansion applied ONLY to printed STL/3MF holes & bores (mm).
+    #[serde(default)]
+    pub hole_expansion_comp_mm: f32,
+    #[serde(default = "default_enc_mag_dia")]
+    pub encoder_magnet_dia_mm: f32,
+    #[serde(default = "default_enc_mag_h")]
+    pub encoder_magnet_thickness_mm: f32,
+}
+
+impl Default for ManufacturingParams {
+    fn default() -> Self {
+        Self {
+            engineering_mode: EngineeringMode::CotsSnapped,
+            fabrication_process: FabricationProcess::Cnc3AxisAndEdm,
+            motor_source: MotorSourceMode::CustomLaminationDxf,
+            thread_prep: ThreadPrep::AutoFromMaterial,
+            split_ring_housing: true,
+            use_standard_block_magnets: true,
+            rotor_back_iron_thickness_mm: 2.2,
+            load_moment_arm_mm: 150.0,
+            part_processes: None,
+            xy_contour_comp_mm: 0.0,
+            hole_expansion_comp_mm: 0.0,
+            encoder_magnet_dia_mm: 6.0,
+            encoder_magnet_thickness_mm: 2.5,
+        }
+    }
+}
+
+impl ManufacturingParams {
+    /// Effective per-part process matrix, falling back to `PartProcessMatrix::from_global(self.fabrication_process)`
+    /// for backward compatibility with older `.steps.json` saves.
+    pub fn effective_part_processes(&self) -> PartProcessMatrix {
+        self.part_processes
+            .unwrap_or_else(|| PartProcessMatrix::from_global(self.fabrication_process))
+    }
+
+    /// Mutable reference to the per-part process matrix, initializing from global if unset.
+    pub fn part_processes_mut(&mut self) -> &mut PartProcessMatrix {
+        let global = self.fabrication_process;
+        self.part_processes
+            .get_or_insert_with(|| PartProcessMatrix::from_global(global))
+    }
+}
+
 /// Complete parametric specification for a Quasi-Direct Drive actuator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActuatorDesign {
@@ -746,12 +1085,63 @@ pub struct ActuatorDesign {
     pub gear_material: MaterialPreset,
     pub housing_material: MaterialPreset,
     pub carrier_material: MaterialPreset,
+    #[serde(default)]
+    pub manufacturing: ManufacturingParams,
 }
 
 impl ActuatorDesign {
     /// Synchronize derived parameters such as ring teeth or cycloidal ring pins.
     pub fn sync_derived(&mut self) {
         self.gearbox.sync_derived();
+    }
+
+    /// Compute safe `[min_od_mm, max_od_mm]` limits for the configurable rear endbell diameter,
+    /// keeping bolt edge distance outside mounting counterbores cleanly bounded.
+    pub fn endbell_od_bounds(
+        &self,
+        housing_od_mm: f32,
+        cots: &super::cots::ResolvedCotsBom,
+    ) -> (f32, f32) {
+        let housing_outer_r = 0.5 * housing_od_mm;
+        let mnt_bolt_pcd_r = housing_outer_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
+        let bolt_outer_edge_r = mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm;
+        let min_od = (2.0 * (bolt_outer_edge_r + 0.65)).max(housing_od_mm + 2.0);
+        let std_od = 2.0 * (bolt_outer_edge_r + 1.6);
+        let max_od = (housing_od_mm + 44.0).max(std_od + 24.0).min(196.0);
+        (min_od, max_od.max(min_od + 6.0))
+    }
+
+    /// Resolve effective rear endbell outer diameter (`endbell_od_mm <= 0.5` resolves flush with housing flange).
+    pub fn effective_endbell_od_mm(
+        &self,
+        housing_od_mm: f32,
+        cots: &super::cots::ResolvedCotsBom,
+    ) -> f32 {
+        let housing_outer_r = 0.5 * housing_od_mm;
+        let mnt_bolt_pcd_r = housing_outer_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
+        let std_od = 2.0 * (mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 1.6);
+        if self.housing.endbell_od_mm <= 0.5 {
+            std_od
+        } else {
+            self.housing.endbell_od_mm.clamp(housing_od_mm * 0.85, 210.0)
+        }
+    }
+
+    /// Recompute electromagnetic constants (`Kv`, `R_ph`, `L_ph`, `I_cont`, `R_th`, `C_th`)
+    /// directly from stator geometry, turns/coil, wire gauge, and rotor magnetics when enabled.
+    pub fn sync_emag_parameters(&mut self) {
+        if !self.motor.auto_sync_emag {
+            return;
+        }
+        let em = super::emag::analyze_stator_emag(self);
+        self.motor.turns_per_coil = em.turns_per_coil;
+        self.motor.winding_parallel_paths = em.parallel_paths;
+        self.motor.kv_rpm_per_v = (em.derived_kv_rpm_per_v * 10.0).round() / 10.0;
+        self.motor.phase_resistance_ohm = (em.derived_phase_r_20c_ohm * 1000.0).round() / 1000.0;
+        self.motor.phase_inductance_uh = em.derived_inductance_uh.round();
+        self.motor.thermal_resistance_c_per_w = (em.thermal_r_c_per_w * 100.0).round() / 100.0;
+        self.motor.thermal_capacitance_j_per_c = em.thermal_c_j_per_c.round();
+        self.motor.cont_current_a = (em.cont_current_thermal_a * 10.0).round() / 10.0;
     }
 
     /// Infer the closest simplified build style from the active material choices.
@@ -765,7 +1155,7 @@ impl ActuatorDesign {
         }
     }
 
-    /// Apply a simplified build style (materials + appropriate gear/disc clearance tolerance).
+    /// Apply a simplified build style (materials, fabrication process, compensation & gear clearance).
     pub fn apply_build_style(&mut self, style: BuildStyle) {
         match style {
             BuildStyle::CncMetal => {
@@ -773,19 +1163,126 @@ impl ActuatorDesign {
                 self.housing_material = MaterialPreset::Aluminum7075;
                 self.carrier_material = MaterialPreset::Aluminum7075;
                 self.gearbox.set_backlash_mm(0.05);
+                self.apply_fabrication_process(FabricationProcess::Cnc3AxisAndEdm);
             }
             BuildStyle::HybridCarbon => {
                 self.gear_material = MaterialPreset::Aluminum7075;
                 self.housing_material = MaterialPreset::CarbonNylonPA12;
                 self.carrier_material = MaterialPreset::Aluminum7075;
                 self.gearbox.set_backlash_mm(0.08);
+                self.apply_fabrication_process(FabricationProcess::SlsMjfNylon);
             }
             BuildStyle::PrintedPetg => {
                 self.gear_material = MaterialPreset::Petg;
                 self.housing_material = MaterialPreset::Petg;
                 self.carrier_material = MaterialPreset::Petg;
                 self.gearbox.set_backlash_mm(0.12);
+                self.apply_fabrication_process(FabricationProcess::FdmPolymer);
             }
+        }
+    }
+
+    /// Configure fabrication process with physically calibrated STL/3MF dimensional compensation.
+    pub fn apply_fabrication_process(&mut self, process: FabricationProcess) {
+        self.manufacturing.fabrication_process = process;
+        self.manufacturing.part_processes = Some(PartProcessMatrix::from_global(process));
+        match process {
+            FabricationProcess::Cnc3AxisAndEdm => {
+                self.manufacturing.xy_contour_comp_mm = 0.0;
+                self.manufacturing.hole_expansion_comp_mm = 0.0;
+            }
+            FabricationProcess::FdmPolymer => {
+                self.manufacturing.xy_contour_comp_mm = -0.08;
+                self.manufacturing.hole_expansion_comp_mm = 0.16;
+            }
+            FabricationProcess::SlsMjfNylon => {
+                self.manufacturing.xy_contour_comp_mm = -0.04;
+                self.manufacturing.hole_expansion_comp_mm = 0.10;
+            }
+            FabricationProcess::DmlsMetal => {
+                self.manufacturing.xy_contour_comp_mm = -0.02;
+                self.manufacturing.hole_expansion_comp_mm = 0.05;
+            }
+        }
+    }
+
+    /// Switch between custom stator lamination DXF and a stocked COTS frameless motor kit.
+    pub fn apply_frameless_kit(&mut self, sku: &str) {
+        if let Some(kit) = super::cots::find_frameless_kit(sku) {
+            self.manufacturing.motor_source = MotorSourceMode::FramelessCotsKit {
+                kit_sku: kit.sku.to_string(),
+            };
+            self.motor.stator_od_mm = kit.od_mm;
+            self.motor.stator_id_mm = kit.through_bore_mm;
+            self.motor.stator_height_mm = kit.height_mm;
+            self.motor.slot_count = kit.slot_count;
+            self.motor.pole_pairs = kit.pole_pairs;
+            self.motor.kv_rpm_per_v = kit.kv_rpm_per_v;
+            self.motor.phase_resistance_ohm = kit.phase_resistance_ohm;
+            self.motor.phase_inductance_uh = kit.phase_inductance_uh;
+            self.motor.cont_current_a = kit.cont_current_a;
+            self.motor.peak_current_a = kit.peak_current_a;
+            self.motor.auto_sync_emag = false;
+            self.set_stator_kind(StatorKind::SlottedConcentrated);
+        }
+    }
+
+    /// Snap fastener nominal sizes, planet/cam bearings, and frameless stator kit (if active)
+    /// to stocked ISO/DIN catalog values.
+    pub fn snap_to_cots(&mut self) {
+        let max_bolt_for_wall = if self.housing.wall_thickness_mm < 3.6 || self.housing.flange_thickness_mm < 3.4 {
+            2.5
+        } else if self.housing.wall_thickness_mm < 5.0 || self.housing.flange_thickness_mm < 4.5 {
+            3.0
+        } else if self.housing.wall_thickness_mm < 6.4 {
+            4.0
+        } else {
+            5.0
+        };
+        let target_mnt = self.housing.mounting_bolt_dia_mm.min(max_bolt_for_wall);
+        let target_out = self.housing.output_bolt_dia_mm.min(max_bolt_for_wall.max(3.0));
+        self.housing.mounting_bolt_dia_mm = super::cots::nearest_din912(target_mnt).nominal_d_mm;
+        self.housing.output_bolt_dia_mm = super::cots::nearest_din912(target_out).nominal_d_mm;
+
+        match &mut self.gearbox {
+            GearboxSpec::Planetary(g) => {
+                let p_brg = super::cots::nearest_planet_or_cam_bearing(g.planet_bore_mm, g.face_width_mm);
+                let p_root = g.planet_root_dia_mm();
+                if p_brg.od_mm <= p_root - 2.4 {
+                    g.planet_bore_mm = p_brg.od_mm;
+                    if matches!(p_brg.series, super::cots::BearingSeries::NeedleCupHk) {
+                        g.face_width_mm = g.face_width_mm.max(p_brg.width_mm);
+                    }
+                }
+                let s_root = g.sun_root_dia_mm();
+                let max_sun = (s_root - 2.0).max(3.0);
+                let target_sun = g.sun_bore_mm.min(max_sun);
+                g.sun_bore_mm = [10.0_f32, 8.0, 6.0, 5.0, 4.0, 3.0]
+                    .into_iter()
+                    .find(|&std_d| std_d <= max_sun + 1e-4 && std_d <= target_sun + 0.4)
+                    .unwrap_or(3.0)
+                    .min(max_sun);
+            }
+            GearboxSpec::Cycloidal(c) => {
+                let cam_brg =
+                    super::cots::nearest_planet_or_cam_bearing(c.cam_bearing_od_mm, c.disc_thickness_mm);
+                c.cam_bearing_od_mm = cam_brg.od_mm;
+                let pin_spec = super::cots::nearest_din6325_pin(c.output_pin_dia_mm);
+                c.output_pin_dia_mm = pin_spec.diameter_mm;
+                let roller_pin_spec = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0);
+                c.roller_radius_mm = roller_pin_spec.diameter_mm * 0.5;
+                let max_in = (cam_brg.bore_mm - 2.4).min(c.cam_bearing_od_mm - 3.4).max(3.0);
+                c.input_bore_mm = [8.0_f32, 6.0, 5.0, 4.0, 3.0]
+                    .into_iter()
+                    .find(|&std_d| std_d <= max_in + 1e-4 && std_d <= c.input_bore_mm + 0.4)
+                    .unwrap_or(3.0)
+                    .min(max_in);
+            }
+        }
+
+        if let MotorSourceMode::FramelessCotsKit { .. } = &self.manufacturing.motor_source {
+            let sku = super::cots::nearest_frameless_kit(self.motor.stator_od_mm).sku;
+            self.apply_frameless_kit(sku);
         }
     }
 
@@ -816,6 +1313,9 @@ impl ActuatorDesign {
             }
         }
         self.clamp_bores_for_gearbox();
+        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+            self.snap_to_cots();
+        }
     }
 
     /// Switch the motor stator/winding topology while preserving motor dimensions & electrical envelope.
@@ -906,9 +1406,15 @@ impl ActuatorDesign {
         self.housing.flange_thickness_mm = (self.housing.flange_thickness_mm * s).clamp(3.0, 10.0);
         self.housing.output_bolt_circle_mm =
             (self.housing.output_bolt_circle_mm * s).clamp(20.0, 90.0);
+        if self.housing.endbell_od_mm > 0.5 {
+            self.housing.endbell_od_mm = (self.housing.endbell_od_mm * s).clamp(48.0, 196.0);
+        }
         self.clamp_bores_for_gearbox();
         if let GearboxSpec::Cycloidal(ref c) = self.gearbox {
             self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
+        }
+        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+            self.snap_to_cots();
         }
     }
 
@@ -939,6 +1445,9 @@ impl ActuatorDesign {
             }
         }
         self.clamp_bores_for_gearbox();
+        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+            self.snap_to_cots();
+        }
     }
 
     fn clamp_bores_for_gearbox(&mut self) {
@@ -970,6 +1479,12 @@ impl ActuatorDesign {
     /// Adjust active gearbox/stator geometry and coupled clearances to the nearest
     /// constraint-clean configuration (`validate_design().is_clean()`).
     pub fn snap_gearbox_to_valid(&mut self) {
+        if !self.manufacturing.fabrication_process.is_printed() {
+            self.manufacturing.split_ring_housing = true;
+        }
+        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+            self.snap_to_cots();
+        }
         if super::validate::validate_design(self).is_clean() {
             return;
         }
@@ -989,7 +1504,9 @@ impl ActuatorDesign {
             radial_build_mm, ..
         } = &self.motor.stator_topology
         {
-            let min_id = self.gearbox.input_bore_mm() + 5.5 + 2.0 * radial_build_mm;
+            let min_rotor_brg_od = 13.0_f32;
+            let min_id = (self.gearbox.input_bore_mm() + 5.5 + 2.0 * radial_build_mm)
+                .max(min_rotor_brg_od + 2.0 + 2.0 * radial_build_mm);
             if self.motor.stator_id_mm < min_id && min_id < self.motor.stator_od_mm - 7.0 {
                 self.motor.stator_id_mm = min_id;
             }
@@ -1020,9 +1537,122 @@ impl ActuatorDesign {
             StatorTopology::SlottedConcentrated { .. } => {}
         }
 
+        if let GearboxSpec::Planetary(ref mut g) = self.gearbox {
+            let pm = self.manufacturing.effective_part_processes();
+            if g.helix_angle_deg.abs() > 0.1
+                && (matches!(pm.sun_or_cam, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet)
+                    || matches!(pm.planet_or_disc, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet)
+                    || matches!(pm.ring_insert, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet))
+            {
+                g.helix_angle_deg = 0.0;
+            }
+        }
+        // Sanitize incompatible 2D processes on 3D multi-stepped housings and thick gears
+        {
+            let is_printed = self.manufacturing.fabrication_process.is_printed();
+            let pm = self.manufacturing.part_processes_mut();
+            let fix_housing_method = |m: &mut PartFabMethod| {
+                if matches!(m, PartFabMethod::StampedOrLaserSheet | PartFabMethod::WireEdm) {
+                    *m = if is_printed {
+                        PartFabMethod::Print3D
+                    } else {
+                        PartFabMethod::CncMillTurn
+                    };
+                }
+            };
+            fix_housing_method(&mut pm.ring_housing);
+            fix_housing_method(&mut pm.rotor_bell);
+            fix_housing_method(&mut pm.rear_endbell);
+            fix_housing_method(&mut pm.planet_carrier);
+            let plate_thick = match &self.gearbox {
+                GearboxSpec::Planetary(g) => g.face_width_mm,
+                GearboxSpec::Cycloidal(c) => c.disc_thickness_mm,
+            };
+            if self.gearbox.face_width_total_mm() > 6.5 && pm.ring_insert == PartFabMethod::StampedOrLaserSheet {
+                pm.ring_insert = PartFabMethod::WireEdm;
+            }
+            if plate_thick > 6.5 && pm.planet_or_disc == PartFabMethod::StampedOrLaserSheet {
+                pm.planet_or_disc = PartFabMethod::WireEdm;
+            }
+        }
+
+        // Adjust motor magnet block pitch, back-iron, balanced 3-phase slots/poles, and stator bore
+        if !self.manufacturing.motor_source.is_frameless_kit() {
+            if self.manufacturing.rotor_back_iron_thickness_mm < 1.6 {
+                self.manufacturing.rotor_back_iron_thickness_mm = 2.0;
+            }
+            if !is_balanced_3phase(self.motor.slot_count, self.motor.pole_pairs) {
+                let fallback_pp = (4..=24)
+                    .rev()
+                    .find(|&pp| is_balanced_3phase(self.motor.slot_count, pp))
+                    .unwrap_or(14);
+                self.motor.pole_pairs = fallback_pp;
+            }
+            if self.manufacturing.use_standard_block_magnets {
+                let mut fitted_pp = None;
+                for cand_pp in (5..=self.motor.pole_pairs).rev() {
+                    if !is_balanced_3phase(self.motor.slot_count, cand_pp) {
+                        continue;
+                    }
+                    let pitch = std::f32::consts::TAU
+                        * (0.5 * self.motor.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM)
+                        / (2 * cand_pp) as f32;
+                    let blk = super::cots::nearest_n52sh_block_magnet(
+                        self.motor.stator_height_mm,
+                        pitch,
+                        2.0,
+                    );
+                    if blk.width_mm <= pitch * 0.92 {
+                        fitted_pp = Some(cand_pp);
+                        break;
+                    }
+                }
+                if let Some(pp) = fitted_pp {
+                    self.motor.pole_pairs = pp;
+                } else {
+                    self.manufacturing.use_standard_block_magnets = false;
+                }
+            }
+        }
+
         match self.gearbox.kind() {
             GearboxKind::Planetary => self.snap_planetary_to_valid(),
             GearboxKind::Cycloidal => self.snap_cycloidal_to_valid(),
+        }
+
+        // Clamp configurable endbell OD and resolve any remaining stator/bearing/copper warnings
+        let prelim = super::validate::validate_design(self);
+        if self.housing.endbell_od_mm > 0.5 {
+            let (lo, hi) = self.endbell_od_bounds(prelim.dims.housing_od_mm, &prelim.cots);
+            self.housing.endbell_od_mm = self.housing.endbell_od_mm.clamp(lo, hi);
+        }
+        if prelim.cots.rotor_bearing.od_mm > self.motor.effective_inner_bore_mm() - 1.2 {
+            let need_id = (prelim.cots.rotor_bearing.od_mm + 2.2)
+                .min(self.motor.stator_od_mm - 7.0)
+                .max(self.motor.stator_id_mm);
+            self.motor.stator_id_mm = need_id;
+        }
+        // Relief tooth/yoke flux saturation on custom lamination DXF if still above 1.85 T
+        for _ in 0..4 {
+            let r = super::validate::validate_design(self);
+            if r.tooth_saturation_ok || self.manufacturing.motor_source.is_frameless_kit() {
+                break;
+            }
+            if r.emag.stator_yoke_flux_b_t > 1.85 && self.motor.stator_id_mm > 16.0 {
+                self.motor.stator_id_mm = (self.motor.stator_id_mm - 2.0).max(16.0);
+            } else if r.emag.tooth_flux_b_t > 1.85 && self.motor.slot_count >= 18 {
+                self.motor.slot_count = (self.motor.slot_count - 6).max(12);
+                if !is_balanced_3phase(self.motor.slot_count, self.motor.pole_pairs)
+                    && let Some(pp) = (5..=24).rev().find(|&pp| is_balanced_3phase(self.motor.slot_count, pp))
+                {
+                    self.motor.pole_pairs = pp;
+                }
+            } else {
+                break;
+            }
+        }
+        if self.motor.auto_sync_emag {
+            self.sync_emag_parameters();
         }
     }
 
@@ -1077,6 +1707,10 @@ impl ActuatorDesign {
                 }
 
                 cand.clamp_bores_for_gearbox();
+                if cand.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+                    cand.snap_to_cots();
+                    cand.clamp_bores_for_gearbox();
+                }
                 if let GearboxSpec::Planetary(ref g) = cand.gearbox {
                     let orbit_r = g.carrier_orbit_radius_mm();
                     let max_bcd = 2.0 * (orbit_r + g.planet_bore_mm * 0.35);
@@ -1118,13 +1752,39 @@ impl ActuatorDesign {
 
     fn snap_cycloidal_to_valid(&mut self) {
         let rotor_bell_od = self.motor.stator_od_mm + 10.0;
-        let min_pin_r = 0.5 * (rotor_bell_od + 3.0) - 4.0;
+        let is_cots = self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped;
         if let GearboxSpec::Cycloidal(ref mut c) = self.gearbox {
             c.num_lobes = c.num_lobes.clamp(6, 40);
             c.pin_count = c.num_lobes + 1;
             c.auto_sync_pins = true;
-            c.disc_count = 2; // Resolve single-disc imbalance warnings as well
-            c.pin_circle_radius_mm = c.pin_circle_radius_mm.max(min_pin_r).max(20.0);
+            c.disc_count = 2; // Resolve single-disc imbalance warnings
+            c.output_pin_count = c.output_pin_count.clamp(4, 10);
+
+            if is_cots {
+                let cam_brg = super::cots::nearest_planet_or_cam_bearing(
+                    c.cam_bearing_od_mm,
+                    c.disc_thickness_mm,
+                );
+                c.cam_bearing_od_mm = cam_brg.od_mm;
+                c.roller_radius_mm = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0).diameter_mm * 0.5;
+                c.output_pin_dia_mm = super::cots::nearest_din6325_pin(c.output_pin_dia_mm).diameter_mm;
+                let max_in = (cam_brg.bore_mm - 2.4).min(c.cam_bearing_od_mm - 3.4).max(3.0);
+                c.input_bore_mm = c.input_bore_mm.min(max_in).max(3.0);
+            } else {
+                c.cam_bearing_od_mm = c.cam_bearing_od_mm.max(c.input_bore_mm + 3.6);
+            }
+
+            let min_pin_r_bell = 0.5 * (rotor_bell_od + 3.0) - 4.0;
+            let min_pin_r_webs = 0.5 * c.cam_bearing_od_mm
+                + 2.0 * c.eccentricity_mm.clamp(0.45, 2.0)
+                + c.output_pin_dia_mm
+                + c.roller_radius_mm
+                + 6.2;
+            c.pin_circle_radius_mm = c
+                .pin_circle_radius_mm
+                .max(min_pin_r_bell)
+                .max(min_pin_r_webs)
+                .max(24.0);
 
             // Safe eccentricity avoiding high pressure angle, cusps, and roller curvature undercutting
             let max_e = (0.58 * c.pin_circle_radius_mm) / c.pin_count as f32;
@@ -1142,12 +1802,17 @@ impl ActuatorDesign {
             let rho_lim = c.min_profile_curvature_radius_mm() * 0.82;
             let rr_hi = (max_chord * 0.34).min(rho_lim).clamp(0.8, 3.5);
             c.roller_radius_mm = c.roller_radius_mm.min(rr_hi).max(0.8);
-
-            c.cam_bearing_od_mm = c
-                .cam_bearing_od_mm
-                .min(c.pin_circle_radius_mm * 0.48)
-                .max(c.input_bore_mm + 5.0);
-            c.output_pin_count = c.output_pin_count.clamp(4, 10);
+            if is_cots {
+                let mut roller_pin = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0);
+                if roller_pin.diameter_mm * 0.5 > rr_hi
+                    && let Some(smaller) = super::cots::DIN_6325_PINS
+                        .iter()
+                        .rfind(|p| p.diameter_mm * 0.5 <= rr_hi + 1e-3)
+                {
+                    roller_pin = smaller;
+                }
+                c.roller_radius_mm = roller_pin.diameter_mm * 0.5;
+            }
 
             let r_in_lim = 0.5 * c.cam_bearing_od_mm + c.eccentricity_mm + 2.4;
             let r_out_lim =
@@ -1161,7 +1826,39 @@ impl ActuatorDesign {
             self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
         }
         self.clamp_bores_for_gearbox();
+        if is_cots {
+            self.snap_to_cots();
+            if let GearboxSpec::Cycloidal(ref mut c) = self.gearbox {
+                let r_in_lim = 0.5 * c.cam_bearing_od_mm + c.eccentricity_mm + 2.4;
+                let r_out_lim =
+                    c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 2.6;
+                if r_in_lim + c.output_pin_dia_mm + 2.0 > r_out_lim {
+                    c.pin_circle_radius_mm += (r_in_lim + c.output_pin_dia_mm + 2.2) - r_out_lim;
+                }
+                let r_out_new =
+                    c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 2.6;
+                c.output_pin_circle_mm = r_in_lim + r_out_new;
+                self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
+            }
+        }
     }
+}
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+fn is_balanced_3phase(slot_count: u32, pole_pairs: u32) -> bool {
+    if slot_count < 3 || pole_pairs == 0 {
+        return false;
+    }
+    let g = gcd_u32(slot_count, pole_pairs);
+    (slot_count / g).is_multiple_of(3)
 }
 
 #[cfg(test)]
@@ -1245,5 +1942,41 @@ mod tests {
         d.snap_gearbox_to_valid();
         let rep = validate_design(&d);
         assert!(rep.is_clean(), "cycloidal+toroidal auto-fix failed: {:?}", rep.issues);
+    }
+
+    #[test]
+    fn diameter_scaling_and_autofix_clear_all_warnings() {
+        for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd36C15] {
+            for target_od in [62.0_f32, 72.0, 88.0, 118.0, 134.0, 140.0, 145.0] {
+                let mut d = preset.build();
+                d.scale_to_outer_diameter(target_od);
+                d.snap_gearbox_to_valid();
+                let rep = validate_design(&d);
+                assert!(
+                    rep.is_clean(),
+                    "{preset:?} at OD {target_od} left issues after Auto-Fix: {:?}",
+                    rep.issues
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn configurable_endbell_od_bounds_and_mass_update() {
+        let mut d = DesignPreset::Qdd36R8.build();
+        let rep_auto = validate_design(&d);
+        let (lo, hi) = d.endbell_od_bounds(rep_auto.dims.housing_od_mm, &rep_auto.cots);
+        assert!(hi > lo + 10.0);
+
+        d.housing.endbell_od_mm = hi;
+        let rep_big = validate_design(&d);
+        assert!((rep_big.dims.endbell_od_mm - hi).abs() < 0.01);
+        assert!(rep_big.mass.rear_endbell_g > rep_auto.mass.rear_endbell_g);
+        assert!(rep_big.is_clean(), "{:?}", rep_big.issues);
+
+        d.housing.endbell_od_mm = 70.0; // Deliberately smaller than mounting bolt circle
+        assert!(validate_design(&d).has_errors());
+        d.snap_gearbox_to_valid();
+        assert!(validate_design(&d).is_clean());
     }
 }

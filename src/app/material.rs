@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
-use wgpu_types::TextureDataOrder;
+use wgpu_types::{Face, TextureDataOrder};
 
 pub fn make_actuator_material(
     rgba: [f32; 4],
@@ -12,13 +12,15 @@ pub fn make_actuator_material(
     xray: bool,
 ) -> StandardMaterial {
     if xray {
+        let alpha = if rgba[3] < 0.99 { rgba[3].clamp(0.08, 0.35) } else { 0.18 };
         StandardMaterial {
-            base_color: Color::srgba(rgba[0], rgba[1], rgba[2], 0.24),
-            metallic: metallic * 0.5,
-            perceptual_roughness: roughness,
+            base_color: Color::srgba(rgba[0], rgba[1], rgba[2], alpha),
+            metallic: metallic * 0.25,
+            perceptual_roughness: roughness.max(0.28),
+            reflectance: 0.22,
             alpha_mode: AlphaMode::Blend,
-            double_sided: true,
-            cull_mode: None,
+            double_sided: false,
+            cull_mode: Some(Face::Back),
             ..default()
         }
     } else {

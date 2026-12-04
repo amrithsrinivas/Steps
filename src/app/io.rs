@@ -5,8 +5,8 @@ use bevy::tasks::IoTaskPool;
 
 use crate::design::ActuatorDesign;
 use crate::export::{
-    export_all_stls, export_assembly_3mf, format_spec_markdown, load_project_json,
-    save_project_json,
+    export_all_stls, export_assembly_3mf, export_manufacturing_pack_zip, format_spec_markdown,
+    load_project_json, save_project_json,
 };
 use crate::geometry::build_assembly;
 
@@ -131,6 +131,7 @@ pub fn begin_export(kind: ExportKind, studio: &mut StudioState, channel: &IoChan
     studio.loading_message = Some(match kind {
         ExportKind::ThreeMf => "SELECT 3MF EXPORT PATH...".to_string(),
         ExportKind::StlPack => "SELECT STL EXPORT FOLDER...".to_string(),
+        ExportKind::ManufacturingPack => "SELECT MFG PACK (.ZIP) PATH...".to_string(),
     });
 
     let design = studio.design.clone();
@@ -139,6 +140,36 @@ pub fn begin_export(kind: ExportKind, studio: &mut StudioState, channel: &IoChan
     IoTaskPool::get()
         .spawn(async move {
             match kind {
+                ExportKind::ManufacturingPack => {
+                    let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_file_name(format!("{}_mfg_pack.zip", design.name))
+                        .add_filter("Manufacturing Pack ZIP", &["zip"])
+                        .save_file()
+                        .await
+                    else {
+                        let _ = tx.send(IoEvent::Cancelled);
+                        return;
+                    };
+                    let path = handle.path().to_path_buf();
+                    let _ = tx.send(IoEvent::Working(
+                        "PACKAGING STEP + DXF + STL + COTS BOM...".to_string(),
+                    ));
+                    let asm = build_assembly(&design, false);
+                    let ev = match export_manufacturing_pack_zip(&design, &asm, &path) {
+                        Ok(()) => IoEvent::Done {
+                            message: format!(
+                                "Exported Manufacturing Pack (.zip: STEP, DXF, STL, BOM) to {}",
+                                path.display()
+                            ),
+                            is_error: false,
+                        },
+                        Err(message) => IoEvent::Done {
+                            message,
+                            is_error: true,
+                        },
+                    };
+                    let _ = tx.send(ev);
+                }
                 ExportKind::ThreeMf => {
                     let Some(handle) = rfd::AsyncFileDialog::new()
                         .set_file_name(format!("{}.3mf", design.name))

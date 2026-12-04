@@ -4,7 +4,8 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 
 use crate::design::{
-    ActuatorDesign, DerivedDimensions, DesignPreset, GearboxSpec, ValidationReport, validate_design,
+    ActuatorDesign, DerivedDimensions, DesignPreset, GearboxSpec, TargetRequirements,
+    ValidationReport, validate_design,
 };
 use crate::geometry::PartRole;
 use crate::sim::{
@@ -22,6 +23,7 @@ pub const MIN_LANDSCAPE_ASPECT: f32 = 1.15;
 pub enum ExportKind {
     ThreeMf,
     StlPack,
+    ManufacturingPack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,7 @@ pub struct AdvancedSectionsOpen {
     pub teeth: bool,
     pub profile: bool,
     pub motor: bool,
+    pub mfg: bool,
     pub materials: bool,
 }
 
@@ -45,6 +48,7 @@ impl Default for AdvancedSectionsOpen {
             teeth: true,
             profile: false,
             motor: false,
+            mfg: true,
             materials: true,
         }
     }
@@ -160,6 +164,20 @@ pub struct StudioState {
     pub theme_installed: bool,
     pub visual_elec_phase: f32,
     pub visual_magnet_angle: f32,
+    pub synth_req: TargetRequirements,
+    pub synth_open: bool,
+    pub hovered_part: Option<HoveredPartInfo>,
+}
+
+/// Active hovered part metadata displayed in the top-right 3D stage HUD card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoveredPartInfo {
+    pub role: PartRole,
+    pub title: String,
+    pub subtitle: String,
+    pub material_or_sku: String,
+    pub fab_route: String,
+    pub mass_g: f32,
 }
 
 impl Default for StudioState {
@@ -176,7 +194,7 @@ impl Default for StudioState {
             testbench,
             reset_transition: None,
             explode_factor: 0.0,
-            cutaway: true,
+            cutaway: false,
             xray_housing: false,
             show_grid: true,
             hidden_parts: HashSet::new(),
@@ -193,6 +211,9 @@ impl Default for StudioState {
             theme_installed: false,
             visual_elec_phase: 0.0,
             visual_magnet_angle: 0.0,
+            synth_req: TargetRequirements::default(),
+            synth_open: false,
+            hovered_part: None,
         }
     }
 }
@@ -200,6 +221,7 @@ impl Default for StudioState {
 impl StudioState {
     pub fn refresh_analysis(&mut self) {
         self.design.sync_derived();
+        self.design.sync_emag_parameters();
         self.validation = validate_design(&self.design);
         self.performance = analyze_performance(&self.design, self.testbench.ambient_temp_c);
         self.design_rev = self.design_rev.wrapping_add(1);
@@ -318,6 +340,7 @@ impl StudioState {
             PartRole::SunGear => m.sun_gear_g,
             PartRole::PlanetGear => m.planets_total_g,
             PartRole::RingHousing => m.ring_housing_g,
+            PartRole::RingGearInsert => m.ring_gear_insert_g,
             PartRole::PlanetCarrier => m.carrier_g,
             PartRole::Bearings => m.bearings_g,
             PartRole::Fasteners => m.fasteners_g,

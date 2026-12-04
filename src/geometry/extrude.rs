@@ -2,6 +2,389 @@ use glam::Vec2;
 
 use super::tri_mesh::TriMesh;
 
+/// Counterbored or plain circular hole feature embedded in a planar Z-extruded slab `[z0, z1]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CounterboreHole2D {
+    pub cx: f32,
+    pub cy: f32,
+    pub through_r: f32,
+    pub cb_r: f32,
+    pub cb_depth: f32,
+    pub from_top: bool,
+    pub segments: usize,
+}
+
+impl CounterboreHole2D {
+    pub fn plain(cx: f32, cy: f32, radius_mm: f32, segments: usize) -> Self {
+        Self {
+            cx,
+            cy,
+            through_r: radius_mm,
+            cb_r: radius_mm,
+            cb_depth: 0.0,
+            from_top: true,
+            segments,
+        }
+    }
+}
+
+fn signed_area_2d(pts: &[Vec2]) -> f32 {
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0_f32;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        sum += a.x * b.y - a.y * b.x;
+    }
+    0.5 * sum
+}
+
+fn sanitize_loop(pts: &[Vec2], want_ccw: bool) -> Vec<Vec2> {
+    let mut cleaned: Vec<Vec2> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if cleaned.last().is_none_or(|prev| prev.distance(p) > 1e-4) {
+            cleaned.push(p);
+        }
+    }
+    if cleaned.len() > 2 && cleaned.first().unwrap().distance(*cleaned.last().unwrap()) < 1e-4 {
+        cleaned.pop();
+    }
+    if cleaned.len() >= 3 {
+        let area = signed_area_2d(&cleaned);
+        if (want_ccw && area < 0.0) || (!want_ccw && area > 0.0) {
+            cleaned.reverse();
+        }
+    }
+    cleaned
+}
+
+fn cw_circle_at(cx: f32, cy: f32, r: f32, segments: usize) -> Vec<Vec2> {
+    let n = segments.max(8);
+    (0..n)
+        .map(|i| {
+            let a = -std::f32::consts::TAU * (i as f32) / (n as f32);
+            Vec2::new(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+fn earcut_polygon_with_holes(outer_ccw: &[Vec2], holes_cw: &[Vec<Vec2>]) -> (Vec<Vec2>, Vec<std::ops::Range<usize>>, Vec<[usize; 3]>) {
+    let total_pts: usize = outer_ccw.len() + holes_cw.iter().map(|h| h.len()).sum::<usize>();
+    let mut pts_2d = Vec::with_capacity(total_pts);
+    let mut flat = Vec::with_capacity(total_pts * 2);
+    let mut loops = Vec::with_capacity(1 + holes_cw.len());
+    let mut hole_indices = Vec::with_capacity(holes_cw.len());
+
+    let o_start = pts_2d.len();
+    for &p in outer_ccw {
+        pts_2d.push(p);
+        flat.push(p.x as f64);
+        flat.push(p.y as f64);
+    }
+    loops.push(o_start..pts_2d.len());
+
+    for h in holes_cw {
+        if h.len() < 3 {
+            continue;
+        }
+        let h_start = pts_2d.len();
+        hole_indices.push(h_start);
+        for &p in h {
+            pts_2d.push(p);
+            flat.push(p.x as f64);
+            flat.push(p.y as f64);
+        }
+        loops.push(h_start..pts_2d.len());
+    }
+
+    let raw_tris = earcutr::earcut(&flat, &hole_indices, 2).unwrap_or_default();
+    let mut tris = Vec::with_capacity(raw_tris.len() / 3);
+    for tri in raw_tris.chunks_exact(3) {
+        let (a, mut b, mut c) = (tri[0], tri[1], tri[2]);
+        if a == b || b == c || c == a {
+            continue;
+        }
+        let area2 = (pts_2d[b] - pts_2d[a]).perp_dot(pts_2d[c] - pts_2d[a]);
+        if area2 < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+        }
+        tris.push([a, b, c]);
+    }
+    (pts_2d, loops, tris)
+}
+
+/// Extrude an arbitrary planar outer contour with N arbitrary interior hole loops along Z `[z0, z1]`,
+/// with optional helical twist across `axial_slices`. Watertight and strictly 2-manifold.
+pub fn extrude_multi_hole_region(
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    z0: f32,
+    z1: f32,
+    twist_rad: f32,
+    axial_slices: usize,
+) -> TriMesh {
+    let outer_ccw = sanitize_loop(outer, true);
+    let holes_cw: Vec<Vec<Vec2>> = holes
+        .iter()
+        .map(|h| sanitize_loop(h, false))
+        .filter(|h| h.len() >= 3)
+        .collect();
+    if outer_ccw.len() < 3 {
+        return TriMesh::empty();
+    }
+
+    let (pts_2d, loops, cap_tris) = earcut_polygon_with_holes(&outer_ccw, &holes_cw);
+    let n2d = pts_2d.len();
+    let slices = axial_slices.max(1);
+
+    let mut positions = Vec::with_capacity((slices + 1) * n2d);
+    for s in 0..=slices {
+        let t = s as f32 / slices as f32;
+        let z = z0 + (z1 - z0) * t;
+        let (st, ct) = (twist_rad * t).sin_cos();
+        for p in &pts_2d {
+            positions.push([p.x * ct - p.y * st, p.x * st + p.y * ct, z]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(cap_tris.len() * 2 + slices * n2d * 2);
+    for lp in &loops {
+        let len = lp.end - lp.start;
+        for k in 0..len {
+            let u = lp.start + k;
+            let v = lp.start + (k + 1) % len;
+            for s in 0..slices {
+                let b0 = (s * n2d + u) as u32;
+                let b1 = (s * n2d + v) as u32;
+                let t1 = ((s + 1) * n2d + v) as u32;
+                let t0 = ((s + 1) * n2d + u) as u32;
+                indices.push([b0, b1, t1]);
+                indices.push([b0, t1, t0]);
+            }
+        }
+    }
+
+    let top_base = (slices * n2d) as u32;
+    for &[a, b, c] in &cap_tris {
+        indices.push([top_base + a as u32, top_base + b as u32, top_base + c as u32]);
+        indices.push([a as u32, c as u32, b as u32]);
+    }
+
+    TriMesh::new(positions, indices)
+}
+
+/// Extrude a planar slab `[z0, z1]` with arbitrary through-holes and optional stepped counterbore
+/// pockets (from `+Z` top or `-Z` bottom) as a single zero-overlap, 2-manifold watertight `TriMesh`.
+pub fn extrude_counterbored_slab(
+    outer: &[Vec2],
+    plain_holes: &[Vec<Vec2>],
+    counterbores: &[CounterboreHole2D],
+    z0: f32,
+    z1: f32,
+) -> TriMesh {
+    let dz = z1 - z0;
+    let has_steps = counterbores.iter().any(|c| {
+        c.cb_r > c.through_r + 0.05 && c.cb_depth > 0.05 && c.cb_depth < dz - 0.1
+    });
+    if !has_steps {
+        let mut all_holes: Vec<Vec<Vec2>> = plain_holes.to_vec();
+        for c in counterbores {
+            all_holes.push(cw_circle_at(c.cx, c.cy, c.through_r, c.segments));
+        }
+        return extrude_multi_hole_region(outer, &all_holes, z0, z1, 0.0, 1);
+    }
+
+    let outer_ccw = sanitize_loop(outer, true);
+    let plain_cw: Vec<Vec<Vec2>> = plain_holes
+        .iter()
+        .map(|h| sanitize_loop(h, false))
+        .filter(|h| h.len() >= 3)
+        .collect();
+
+    let mut top_holes_cw = plain_cw.clone();
+    let mut bot_holes_cw = plain_cw.clone();
+
+    #[derive(Clone)]
+    struct CbGeom {
+        segs: usize,
+        from_top: bool,
+        z_step: f32,
+        cb_pts: Vec<Vec2>,
+        th_pts: Vec<Vec2>,
+        top_loop_idx: usize,
+        bot_loop_idx: usize,
+    }
+
+    let mut cb_geoms = Vec::with_capacity(counterbores.len());
+    for c in counterbores {
+        let segs = c.segments.max(8);
+        let stepped = c.cb_r > c.through_r + 0.05 && c.cb_depth > 0.05 && c.cb_depth < dz - 0.1;
+        if !stepped {
+            let ring = cw_circle_at(c.cx, c.cy, c.through_r, segs);
+            top_holes_cw.push(ring.clone());
+            bot_holes_cw.push(ring);
+        } else {
+            let cb_ring = cw_circle_at(c.cx, c.cy, c.cb_r, segs);
+            let th_ring = cw_circle_at(c.cx, c.cy, c.through_r, segs);
+            let top_loop_idx = top_holes_cw.len();
+            let bot_loop_idx = bot_holes_cw.len();
+            if c.from_top {
+                top_holes_cw.push(cb_ring.clone());
+                bot_holes_cw.push(th_ring.clone());
+            } else {
+                top_holes_cw.push(th_ring.clone());
+                bot_holes_cw.push(cb_ring.clone());
+            }
+            let z_step = if c.from_top {
+                z1 - c.cb_depth
+            } else {
+                z0 + c.cb_depth
+            };
+            cb_geoms.push(CbGeom {
+                segs,
+                from_top: c.from_top,
+                z_step,
+                cb_pts: cb_ring,
+                th_pts: th_ring,
+                top_loop_idx,
+                bot_loop_idx,
+            });
+        }
+    }
+
+    let (top_2d, top_loops, top_tris) = earcut_polygon_with_holes(&outer_ccw, &top_holes_cw);
+    let (bot_2d, bot_loops, bot_tris) = earcut_polygon_with_holes(&outer_ccw, &bot_holes_cw);
+
+    // Unified top & bottom boundary vertices for shared outer + plain holes
+    let shared_2d_count = outer_ccw.len() + plain_cw.iter().map(|h| h.len()).sum::<usize>();
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut top_vmap = vec![0u32; top_2d.len()];
+    let mut bot_vmap = vec![0u32; bot_2d.len()];
+
+    for i in 0..bot_2d.len() {
+        bot_vmap[i] = positions.len() as u32;
+        positions.push([bot_2d[i].x, bot_2d[i].y, z0]);
+    }
+    for i in 0..top_2d.len() {
+        top_vmap[i] = positions.len() as u32;
+        positions.push([top_2d[i].x, top_2d[i].y, z1]);
+    }
+
+    let mut indices = Vec::with_capacity(top_tris.len() + bot_tris.len() + shared_2d_count * 2);
+    for &[a, b, c] in &top_tris {
+        indices.push([top_vmap[a], top_vmap[b], top_vmap[c]]);
+    }
+    for &[a, b, c] in &bot_tris {
+        indices.push([bot_vmap[a], bot_vmap[c], bot_vmap[b]]);
+    }
+
+    // Side walls for outer perimeter + all plain (unstepped) holes across z0..z1
+    let shared_loop_count = 1 + plain_cw.len();
+    for lp_idx in 0..shared_loop_count {
+        let t_lp = &top_loops[lp_idx];
+        let b_lp = &bot_loops[lp_idx];
+        let len = t_lp.end - t_lp.start;
+        for k in 0..len {
+            let k1 = (k + 1) % len;
+            let b0 = bot_vmap[b_lp.start + k];
+            let b1 = bot_vmap[b_lp.start + k1];
+            let t1 = top_vmap[t_lp.start + k1];
+            let t0 = top_vmap[t_lp.start + k];
+            indices.push([b0, b1, t1]);
+            indices.push([b0, t1, t0]);
+        }
+    }
+
+    // Handle any non-stepped through holes pushed after plain_cw?
+    // Notice any non-stepped counterbore already went into both top_holes_cw and bot_holes_cw before `stepped` holes or interleaved!
+    // Wait: let's match unstepped hole loops cleanly by checking loop positions after plain_cw:
+    let mut cb_iter_idx = 0usize;
+    let total_hole_loops = top_loops.len() - 1;
+    for h_i in plain_cw.len()..total_hole_loops {
+        let is_stepped = cb_geoms.get(cb_iter_idx).is_some_and(|g| g.top_loop_idx == h_i);
+        if is_stepped {
+            let g = &cb_geoms[cb_iter_idx];
+            cb_iter_idx += 1;
+
+            let mut cb_step_v = Vec::with_capacity(g.segs);
+            for p in &g.cb_pts {
+                cb_step_v.push(positions.len() as u32);
+                positions.push([p.x, p.y, g.z_step]);
+            }
+            let mut th_step_v = Vec::with_capacity(g.segs);
+            for p in &g.th_pts {
+                th_step_v.push(positions.len() as u32);
+                positions.push([p.x, p.y, g.z_step]);
+            }
+
+            let t_lp = &top_loops[1 + g.top_loop_idx];
+            let b_lp = &bot_loops[1 + g.bot_loop_idx];
+            let n = g.segs;
+            for j in 0..n {
+                let j1 = (j + 1) % n;
+                if g.from_top {
+                    // Upper bore wall (cb_step -> top)
+                    let sb0 = cb_step_v[j];
+                    let sb1 = cb_step_v[j1];
+                    let st1 = top_vmap[t_lp.start + j1];
+                    let st0 = top_vmap[t_lp.start + j];
+                    indices.push([sb0, sb1, st1]);
+                    indices.push([sb0, st1, st0]);
+
+                    // Counterbore annular floor (+Z facing)
+                    indices.push([cb_step_v[j], th_step_v[j], th_step_v[j1]]);
+                    indices.push([cb_step_v[j], th_step_v[j1], cb_step_v[j1]]);
+
+                    // Lower through-bore wall (bot -> th_step)
+                    let lb0 = bot_vmap[b_lp.start + j];
+                    let lb1 = bot_vmap[b_lp.start + j1];
+                    let lt1 = th_step_v[j1];
+                    let lt0 = th_step_v[j];
+                    indices.push([lb0, lb1, lt1]);
+                    indices.push([lb0, lt1, lt0]);
+                } else {
+                    // Upper through-bore wall (th_step -> top)
+                    let sb0 = th_step_v[j];
+                    let sb1 = th_step_v[j1];
+                    let st1 = top_vmap[t_lp.start + j1];
+                    let st0 = top_vmap[t_lp.start + j];
+                    indices.push([sb0, sb1, st1]);
+                    indices.push([sb0, st1, st0]);
+
+                    // Counterbore annular ceiling (-Z facing)
+                    indices.push([cb_step_v[j], th_step_v[j1], th_step_v[j]]);
+                    indices.push([cb_step_v[j], cb_step_v[j1], th_step_v[j1]]);
+
+                    // Lower bore wall (bot -> cb_step)
+                    let lb0 = bot_vmap[b_lp.start + j];
+                    let lb1 = bot_vmap[b_lp.start + j1];
+                    let lt1 = cb_step_v[j1];
+                    let lt0 = cb_step_v[j];
+                    indices.push([lb0, lb1, lt1]);
+                    indices.push([lb0, lt1, lt0]);
+                }
+            }
+        } else {
+            let t_lp = &top_loops[1 + h_i];
+            let b_lp = &bot_loops[1 + h_i];
+            let len = t_lp.end - t_lp.start;
+            for k in 0..len {
+                let k1 = (k + 1) % len;
+                let b0 = bot_vmap[b_lp.start + k];
+                let b1 = bot_vmap[b_lp.start + k1];
+                let t1 = top_vmap[t_lp.start + k1];
+                let t0 = top_vmap[t_lp.start + k];
+                indices.push([b0, b1, t1]);
+                indices.push([b0, t1, t0]);
+            }
+        }
+    }
+
+    TriMesh::new(positions, indices)
+}
+
 /// Generate a closed CCW circular polygon of `segments` points around the origin.
 pub fn circle_contour(radius_mm: f32, segments: usize) -> Vec<Vec2> {
     let n = segments.max(8);
@@ -390,6 +773,26 @@ fn sweep_profile_arc_rz_impl(
     arc_deg: f32,
     min_cut_deg: f32,
 ) -> TriMesh {
+    assert!(profile_rz.len() >= 3);
+    // Strip consecutive duplicate (r, z) points so zero-length edges cannot stall ear_clip_2d
+    let mut clean_rz: Vec<(f32, f32)> = Vec::with_capacity(profile_rz.len());
+    for &(r, z) in profile_rz {
+        if let Some(&(pr, pz)) = clean_rz.last()
+            && (r - pr).abs() < 1e-4
+            && (z - pz).abs() < 1e-4
+        {
+            continue;
+        }
+        clean_rz.push((r, z));
+    }
+    if clean_rz.len() >= 2
+        && let (Some(&(fr, fz)), Some(&(lr, lz))) = (clean_rz.first(), clean_rz.last())
+        && (fr - lr).abs() < 1e-4
+        && (fz - lz).abs() < 1e-4
+    {
+        clean_rz.pop();
+    }
+    let profile_rz = clean_rz.as_slice();
     assert!(profile_rz.len() >= 3);
     let m = profile_rz.len();
     let full = arc_deg >= 359.5;

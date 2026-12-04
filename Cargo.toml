@@ -7,6 +7,8 @@ description = "Bevy 3D parametric design, simulation, and export studio for Quas
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["2d", "3d"] }
 bevy_egui = "0.42.0"
+dxf = "0.6.2"
+earcutr = "0.5.0"
 egui_plot = "0.37.0"
 glam = "0.32.0"
 rfd = "0.18.0"
@@ -15,6 +17,7 @@ serde_json = "1"
 stl_io = "0.11.1"
 threemf = "0.8.1"
 wgpu-types = "29.0.3"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 lto = "thin"

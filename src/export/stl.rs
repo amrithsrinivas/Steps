@@ -67,6 +67,12 @@ fn build_combined_mesh(design: &ActuatorDesign, asm: &GeneratedAssembly) -> TriM
                     combined.append_translated(&xf, [0.0, 0.0, 0.0]);
                 }
             }
+        } else if part.role == PartRole::Bearings {
+            combined.append_translated(&part.mesh, [0.0, 0.0, 0.0]);
+            for (sub, p) in part.submeshes.iter().zip(pose.orbiting_elements.iter()) {
+                let xf = transform_mesh_xy_spin(&sub.mesh, p);
+                combined.append_translated(&xf, [0.0, 0.0, 0.0]);
+            }
         } else {
             combined.append_translated(&part.mesh, [0.0, 0.0, 0.0]);
             for sub in &part.submeshes {
@@ -77,21 +83,79 @@ fn build_combined_mesh(design: &ActuatorDesign, asm: &GeneratedAssembly) -> TriM
     combined
 }
 
+fn translate_to_build_plate(mesh: &mut TriMesh) {
+    let min_z = mesh
+        .positions
+        .iter()
+        .map(|p| p[2])
+        .fold(f32::INFINITY, f32::min);
+    if min_z.is_finite() && min_z.abs() > 1e-4 {
+        for p in &mut mesh.positions {
+            p[2] -= min_z;
+        }
+    }
+}
+
+fn export_mesh_for_part(design: &ActuatorDesign, part: &GeneratedPart, compensated: bool) -> TriMesh {
+    let mut m = if compensated
+        && let Some(ref cad) = part.cad_spec
+        && !cad.is_empty()
+        && (design.manufacturing.xy_contour_comp_mm.abs() > 1e-5
+            || design.manufacturing.hole_expansion_comp_mm.abs() > 1e-5)
+    {
+        cad.build_compensated_mesh(
+            design.manufacturing.xy_contour_comp_mm,
+            design.manufacturing.hole_expansion_comp_mm,
+        )
+    } else {
+        part.mesh.clone()
+    };
+    translate_to_build_plate(&mut m);
+    m
+}
+
 /// Generate named `(filename, binary_stl_bytes)` entries for all printable parts + full assembly.
+/// Applies XY shrinkage / hole-expansion compensation when `design.manufacturing.fabrication_process.is_printed()`.
 pub fn collect_stl_entries(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let apply_comp = design.manufacturing.fabrication_process.is_printed();
     let mut entries = Vec::new();
     for part in &asm.parts {
         if !part.printable_for_stl {
             continue;
         }
-        let bytes = encode_stl_bytes(&part.mesh)?;
+        let mesh = export_mesh_for_part(design, part, apply_comp);
+        let bytes = encode_stl_bytes(&mesh)?;
         entries.push((format!("{}.stl", part.role.file_stem()), bytes));
         if part.role == PartRole::PlanetGear {
             for (idx, sub) in part.submeshes.iter().enumerate() {
-                let s_bytes = encode_stl_bytes(&sub.mesh)?;
+                let mut sub_mesh = if apply_comp
+                    && (design.manufacturing.xy_contour_comp_mm.abs() > 1e-5
+                        || design.manufacturing.hole_expansion_comp_mm.abs() > 1e-5)
+                    && let crate::design::GearboxSpec::Cycloidal(ref c) = design.gearbox
+                {
+                    let rep = crate::design::validate_design(design);
+                    let disc_t = c.disc_thickness_mm.max(2.5);
+                    let z0 = disc_t + c.disc_spacing_mm();
+                    let disc_b = crate::geometry::cycloidal_disc_cad_part(
+                        c,
+                        &rep.cots,
+                        1.0,
+                        z0,
+                        z0 + disc_t,
+                        "CycloidalDisc_B",
+                    );
+                    disc_b.to_tri_mesh(
+                        design.manufacturing.xy_contour_comp_mm as f64,
+                        design.manufacturing.hole_expansion_comp_mm as f64,
+                    )
+                } else {
+                    sub.mesh.clone()
+                };
+                translate_to_build_plate(&mut sub_mesh);
+                let s_bytes = encode_stl_bytes(&sub_mesh)?;
                 entries.push((format!("{}_{}.stl", part.role.file_stem(), idx + 2), s_bytes));
             }
         }

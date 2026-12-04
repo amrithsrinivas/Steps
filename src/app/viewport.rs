@@ -1,22 +1,26 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
+use bevy::asset::AssetId;
 use bevy::camera::CameraOutputMode;
 use bevy::camera::visibility::RenderLayers;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy::winit::{UpdateMode, WinitSettings};
 use bevy_egui::{EguiGlobalSettings, PrimaryEguiContext};
 use wgpu_types::BlendState;
 
+use crate::design::{GearboxSpec, MotorSourceMode, PartFabMethod, effective_thread_prep};
 use crate::geometry::{PartRole, build_assembly, build_single_magnet_pole};
 use crate::sim::motor_angle_for_output_angle;
 
 use super::material::{build_studio_env_map, make_actuator_material};
 use super::state::{
-    CameraRig, MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PartInstance,
-    StudioState, UiViewportRect, WorldCamera, compute_assembly_bounds_m,
+    CameraRig, HoveredPartInfo, MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    PartInstance, StudioState, UiViewportRect, WorldCamera, compute_assembly_bounds_m,
 };
 
 pub fn setup_scene(
@@ -72,7 +76,7 @@ pub fn setup_scene(
         WorldCamera,
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
-            near: 0.004,
+            near: 0.008,
             far: 15.0,
             ..default()
         }),
@@ -130,9 +134,22 @@ pub fn rebuild_assembly_meshes(
     let asm = build_assembly(&studio.design, studio.cutaway);
 
     for part in asm.parts {
-        let (rgba, metallic, roughness) = part.pbr;
-        let is_xray_target =
-            studio.xray_housing && matches!(part.role, PartRole::RingHousing | PartRole::RotorBell);
+        let (mut rgba, metallic, roughness) = part.pbr;
+        let xray_alpha = if studio.xray_housing {
+            match part.role {
+                PartRole::RingHousing => Some(0.14),
+                PartRole::RearEndbell => Some(0.16),
+                PartRole::RotorBell => Some(0.20),
+                PartRole::RingGearInsert => Some(0.25),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let is_xray_target = xray_alpha.is_some();
+        if let Some(a) = xray_alpha {
+            rgba[3] = a;
+        }
 
         if part.role == PartRole::PlanetGear {
             let mesh_handle = meshes.add(part.mesh.to_bevy_mesh(34.0));
@@ -305,9 +322,12 @@ pub fn rebuild_assembly_meshes(
                 Transform::default(),
             ));
 
-            for sub in part.submeshes {
+            for (sub_idx, sub) in part.submeshes.into_iter().enumerate() {
                 let sec_handle = meshes.add(sub.mesh.to_bevy_mesh(34.0));
-                let (s_rgba, s_met, s_rough) = sub.pbr;
+                let (mut s_rgba, s_met, s_rough) = sub.pbr;
+                if let Some(a) = xray_alpha {
+                    s_rgba[3] = a;
+                }
                 let sec_mat = materials.add(make_actuator_material(
                     s_rgba,
                     s_met,
@@ -319,7 +339,7 @@ pub fn rebuild_assembly_meshes(
                     PartInstance {
                         role: part.role,
                         attach_role: sub_attach,
-                        planet_index: None,
+                        planet_index: (part.role == PartRole::Bearings).then_some(sub_idx as u32),
                         winding_phase: None,
                         magnet_pole: None,
                     },
@@ -416,14 +436,15 @@ pub fn step_simulation_and_animate(
         / studio.design.motor.cont_current_a.max(1.0))
     .clamp(0.45, 1.0);
     let elec_angle = studio.visual_elec_phase;
-    let magnet_rotor_angle = if studio.cutaway {
+    // Use anti-stroboscopic visual pole speed whenever magnets are visible through Cutaway or X-Ray
+    let magnet_rotor_angle = if studio.cutaway || studio.xray_housing {
         studio.visual_magnet_angle
     } else {
         pose.rotor_angle_rad
     };
 
     for (inst, mat_id, mut tf, mut vis) in &mut parts {
-        let mut visible = studio.is_part_visible(inst.role)
+        let visible = studio.is_part_visible(inst.role)
             && inst.attach_role.is_none_or(|host| studio.is_part_visible(host));
         let motion_role = inst.attach_role.unwrap_or(inst.role);
         let explode_y_m = motion_role.explode_z_mm() * explode * 0.001;
@@ -437,20 +458,16 @@ pub fn step_simulation_and_animate(
             }
             PartRole::RotorBell => {
                 if !studio.cutaway {
-                    target_rot = Quat::from_rotation_y(pose.rotor_angle_rad);
+                    target_rot = Quat::from_rotation_y(magnet_rotor_angle);
                 }
             }
             PartRole::MagnetPoles => {
-                if let Some((k, total, pole_arc_deg)) = inst.magnet_pole {
+                if let Some((k, total, _pole_arc_deg)) = inst.magnet_pole {
                     let base_ang = std::f32::consts::TAU * (k as f32) / (total.max(1) as f32);
                     let ang = (base_ang + magnet_rotor_angle).rem_euclid(std::f32::consts::TAU);
                     target_rot = Quat::from_rotation_y(ang);
-                    if studio.cutaway {
-                        let pole_arc_rad = pole_arc_deg.to_radians();
-                        visible &= ang >= 0.02 && (ang + pole_arc_rad) <= (cutaway_rad - 0.02);
-                    }
                 } else {
-                    target_rot = Quat::from_rotation_y(pose.rotor_angle_rad);
+                    target_rot = Quat::from_rotation_y(magnet_rotor_angle);
                 }
             }
             PartRole::CopperWindings => {
@@ -480,8 +497,16 @@ pub fn step_simulation_and_animate(
             PartRole::PlanetCarrier => {
                 target_rot = Quat::from_rotation_y(pose.output_angle_rad);
             }
+            PartRole::Bearings => {
+                if let Some(idx) = inst.planet_index
+                    && let Some(p) = pose.orbiting_elements.get(idx as usize)
+                {
+                    target_pos = Vec3::new(p.x_mm * 0.001, explode_y_m, -p.y_mm * 0.001);
+                    target_rot = Quat::from_rotation_y(p.world_spin_rad);
+                }
+            }
             PartRole::RingHousing
-            | PartRole::Bearings
+            | PartRole::RingGearInsert
             | PartRole::Fasteners
             | PartRole::StatorCore
             | PartRole::DriverBoard
@@ -504,6 +529,7 @@ pub fn step_simulation_and_animate(
             *vis = target_vis;
         }
     }
+    let _ = cutaway_rad;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -661,5 +687,478 @@ pub fn manage_power_mode(
         winit_settings.unfocused_mode = UpdateMode::reactive_low_power(Duration::from_secs(1));
     } else {
         *winit_settings = WinitSettings::desktop_app();
+    }
+}
+
+/// Raycast the 3D scene from the live mouse cursor (handling regular, cutaway, X-ray, and
+/// exploded views) to identify the hovered component for the top-right Stage Inspector HUD.
+#[allow(clippy::too_many_arguments)]
+pub fn hover_part_picking_system(
+    mut studio: ResMut<StudioState>,
+    ui_rect: Res<UiViewportRect>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    cam_q: Query<(&Transform, &Projection), With<WorldCamera>>,
+    parts: Query<(&PartInstance, &Mesh3d, &Transform, &Visibility)>,
+    meshes: Res<Assets<Mesh>>,
+    mut aabb_cache: Local<HashMap<AssetId<Mesh>, [Vec3; 2]>>,
+    mut cached_mesh_rev: Local<u64>,
+) {
+    if *cached_mesh_rev != studio.mesh_rev {
+        aabb_cache.clear();
+        *cached_mesh_rev = studio.mesh_rev;
+    }
+
+    if studio.testbench.playing || studio.reset_transition.is_some() {
+        studio.hovered_part = None;
+        return;
+    }
+
+    let Some(cursor) = window.cursor_position() else {
+        studio.hovered_part = None;
+        return;
+    };
+    let rect = ui_rect.logical_rect;
+    if ui_rect.egui_capturing_pointer
+        || rect.width() < 4.0
+        || rect.height() < 4.0
+        || !rect.contains(bevy_egui::egui::pos2(cursor.x, cursor.y))
+    {
+        studio.hovered_part = None;
+        return;
+    }
+
+    let Ok((cam_tf, cam_proj)) = cam_q.single() else {
+        studio.hovered_part = None;
+        return;
+    };
+    let fov = match cam_proj {
+        Projection::Perspective(p) => p.fov,
+        _ => std::f32::consts::FRAC_PI_4,
+    };
+
+    let (world_orig, world_dir) = viewport_cursor_world_ray(
+        Vec2::new(cursor.x, cursor.y),
+        Vec2::new(rect.min.x, rect.min.y),
+        Vec2::new(rect.width(), rect.height()),
+        *cam_tf,
+        fov,
+    );
+
+    let mut best_opaque: Option<(f32, &PartInstance)> = None;
+    let mut best_xray: Option<(f32, &PartInstance)> = None;
+    let mut magnet_sample_inst: Option<&PartInstance> = None;
+
+    for (inst, mesh3d, tf, vis) in &parts {
+        if *vis == Visibility::Hidden {
+            continue;
+        }
+        if inst.role == PartRole::MagnetPoles && magnet_sample_inst.is_none() {
+            magnet_sample_inst = Some(inst);
+        }
+        let Some(mesh) = meshes.get(&mesh3d.0) else {
+            continue;
+        };
+        let Some(VertexAttributeValues::Float32x3(verts)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            continue;
+        };
+
+        let aabb = *aabb_cache
+            .entry(mesh3d.0.id())
+            .or_insert_with(|| compute_mesh_aabb(verts));
+
+        let inv_mat = tf.to_matrix().inverse();
+        let local_orig = inv_mat.transform_point3(world_orig);
+        let local_dir = inv_mat.transform_vector3(world_dir);
+        if local_dir.length_squared() < 1e-12 {
+            continue;
+        }
+        let local_dir = local_dir.normalize();
+
+        if !ray_intersects_aabb(local_orig, local_dir, aabb[0], aabb[1]) {
+            continue;
+        }
+
+        let is_xray_shell = studio.xray_housing
+            && matches!(
+                inst.role,
+                PartRole::RingHousing
+                    | PartRole::RingGearInsert
+                    | PartRole::RotorBell
+                    | PartRole::RearEndbell
+            );
+
+        let mut min_t_local = f32::INFINITY;
+        for tri in indices.chunks_exact(3) {
+            let p0 = Vec3::from_array(verts[tri[0] as usize]);
+            let p1 = Vec3::from_array(verts[tri[1] as usize]);
+            let p2 = Vec3::from_array(verts[tri[2] as usize]);
+            if let Some(t) = ray_triangle_front(local_orig, local_dir, p0, p1, p2)
+                && t < min_t_local
+            {
+                min_t_local = t;
+            }
+        }
+        if !min_t_local.is_finite() {
+            continue;
+        }
+        let world_hit = tf.transform_point(local_orig + local_dir * min_t_local);
+        let world_t = world_hit.distance(world_orig);
+
+        if is_xray_shell {
+            if best_xray.as_ref().is_none_or(|(t, _)| world_t < *t) {
+                best_xray = Some((world_t, inst));
+            }
+        } else if best_opaque.as_ref().is_none_or(|(t, _)| world_t < *t) {
+            best_opaque = Some((world_t, inst));
+        }
+    }
+
+    // Bridge inter-pole airgaps on the rotating magnet ring so hovering across spinning poles never flickers to windings behind them
+    if let Some(mag_inst) = magnet_sample_inst
+        && studio.is_part_visible(PartRole::MagnetPoles)
+    {
+        let (mag_ir, mag_ro, z_bot, z_top) = crate::geometry::magnet_array_envelope_mm(&studio.design);
+        let explode_y_m = PartRole::MagnetPoles.explode_z_mm() * studio.explode_factor * 0.001;
+        if let Some(t_mag) = ray_intersects_annulus_y(
+            world_orig,
+            world_dir,
+            mag_ir * 0.001,
+            mag_ro * 0.001,
+            z_bot * 0.001 + explode_y_m,
+            z_top * 0.001 + explode_y_m,
+        ) && best_opaque.as_ref().is_none_or(|(t, _)| t_mag <= *t)
+        {
+            best_opaque = Some((t_mag, mag_inst));
+        }
+    }
+
+    // In X-ray mode, hovering an internal opaque gear/winding/bearing through a translucent wall picks the internal part;
+    // otherwise picks the closest housing/envelope hit.
+    studio.hovered_part = best_opaque
+        .or(best_xray)
+        .map(|(_, inst)| describe_hovered_part(&studio, inst));
+}
+
+pub fn viewport_cursor_world_ray(
+    cursor_xy: Vec2,
+    rect_min: Vec2,
+    rect_size: Vec2,
+    cam_tf: Transform,
+    fov_y_rad: f32,
+) -> (Vec3, Vec3) {
+    let w = rect_size.x.max(1.0);
+    let h = rect_size.y.max(1.0);
+    let ndc_x = ((cursor_xy.x - rect_min.x) / w) * 2.0 - 1.0;
+    let ndc_y = 1.0 - ((cursor_xy.y - rect_min.y) / h) * 2.0;
+    let half_h = (0.5 * fov_y_rad).tan();
+    let half_w = half_h * (w / h);
+    let local_dir = Vec3::new(ndc_x * half_w, ndc_y * half_h, -1.0).normalize();
+    let world_dir = (cam_tf.rotation * local_dir).normalize();
+    (cam_tf.translation, world_dir)
+}
+
+fn compute_mesh_aabb(verts: &[[f32; 3]]) -> [Vec3; 2] {
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    for &[x, y, z] in verts {
+        let v = Vec3::new(x, y, z);
+        bmin = bmin.min(v);
+        bmax = bmax.max(v);
+    }
+    [bmin - Vec3::splat(0.0002), bmax + Vec3::splat(0.0002)]
+}
+
+fn ray_intersects_aabb(orig: Vec3, dir: Vec3, bmin: Vec3, bmax: Vec3) -> bool {
+    let mut tmin = 0.0_f32;
+    let mut tmax = f32::INFINITY;
+    for i in 0..3 {
+        if dir[i].abs() < 1e-8 {
+            if orig[i] < bmin[i] || orig[i] > bmax[i] {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / dir[i];
+            let mut t1 = (bmin[i] - orig[i]) * inv;
+            let mut t2 = (bmax[i] - orig[i]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn ray_intersects_annulus_y(
+    orig: Vec3,
+    dir: Vec3,
+    r_in: f32,
+    r_out: f32,
+    y_bot: f32,
+    y_top: f32,
+) -> Option<f32> {
+    if r_out <= r_in || y_top <= y_bot {
+        return None;
+    }
+    let (mut t_lo, mut t_hi) = if dir.y.abs() < 1e-8 {
+        if orig.y < y_bot || orig.y > y_top {
+            return None;
+        }
+        (0.001, f32::INFINITY)
+    } else {
+        let mut t1 = (y_bot - orig.y) / dir.y;
+        let mut t2 = (y_top - orig.y) / dir.y;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        (t1.max(0.001), t2)
+    };
+    if t_lo > t_hi {
+        return None;
+    }
+
+    let a = dir.x * dir.x + dir.z * dir.z;
+    let r2_orig = orig.x * orig.x + orig.z * orig.z;
+    if a < 1e-10 {
+        return (r2_orig >= r_in * r_in && r2_orig <= r_out * r_out).then_some(t_lo);
+    }
+
+    let b = 2.0 * (orig.x * dir.x + orig.z * dir.z);
+    let c_out = r2_orig - r_out * r_out;
+    let disc_out = b * b - 4.0 * a * c_out;
+    if disc_out < 0.0 {
+        return None;
+    }
+    let s_out = disc_out.sqrt();
+    let to0 = (-b - s_out) / (2.0 * a);
+    let to1 = (-b + s_out) / (2.0 * a);
+    t_lo = t_lo.max(to0);
+    t_hi = t_hi.min(to1);
+    if t_lo > t_hi {
+        return None;
+    }
+
+    let c_in = r2_orig - r_in * r_in;
+    let disc_in = b * b - 4.0 * a * c_in;
+    if disc_in <= 0.0 {
+        return Some(t_lo);
+    }
+    let s_in = disc_in.sqrt();
+    let ti0 = (-b - s_in) / (2.0 * a);
+    let ti1 = (-b + s_in) / (2.0 * a);
+    if t_lo <= ti0 {
+        Some(t_lo)
+    } else if ti1 <= t_hi {
+        Some(ti1.max(t_lo))
+    } else {
+        None
+    }
+}
+
+fn ray_triangle_front(orig: Vec3, dir: Vec3, p0: Vec3, p1: Vec3, p2: Vec3) -> Option<f32> {
+    let e1 = p1 - p0;
+    let e2 = p2 - p0;
+    let pvec = dir.cross(e2);
+    let det = e1.dot(pvec);
+    // Front-face cull (det > 0): matches CCW outward mesh faces and prevents open cutaway interiors from blocking internal parts
+    if det <= 1e-11 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let tvec = orig - p0;
+    let u = tvec.dot(pvec) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let qvec = tvec.cross(e1);
+    let v = dir.dot(qvec) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(qvec) * inv_det;
+    (t > 0.001).then_some(t)
+}
+
+fn describe_hovered_part(studio: &StudioState, inst: &PartInstance) -> HoveredPartInfo {
+    let d = &studio.design;
+    let rep = &studio.validation;
+    let cots = &rep.cots;
+    let pm = d.manufacturing.effective_part_processes();
+    let role = inst.role;
+    let mut title = role.display_name_for(d).to_string();
+    let mut subtitle = String::new();
+
+    match role {
+        PartRole::PlanetGear => {
+            if let Some(idx) = inst.planet_index {
+                match &d.gearbox {
+                    GearboxSpec::Planetary(g) => {
+                        title = format!("Planet Gear #{}", idx + 1);
+                        subtitle = format!("{}T m{:.2} | Bore Ø{:.1} N7", g.planet_teeth, g.module_mm, g.planet_bore_mm);
+                    }
+                    GearboxSpec::Cycloidal(c) => {
+                        let tag = if idx == 0 { "A (0°)" } else { "B (180°)" };
+                        title = format!("Cycloidal Disc {tag}");
+                        subtitle = format!("{} lobes | e={:.2} mm", c.num_lobes, c.eccentricity_mm);
+                    }
+                }
+            }
+        }
+        PartRole::SunGear => match &d.gearbox {
+            GearboxSpec::Planetary(g) => {
+                subtitle = format!("{}T m{:.2} | Bore Ø{:.1} H7", g.sun_teeth, g.module_mm, g.sun_bore_mm);
+            }
+            GearboxSpec::Cycloidal(c) => {
+                subtitle = format!("Dual eccentric e={:.2} mm | Bore Ø{:.1}", c.eccentricity_mm, c.input_bore_mm);
+            }
+        },
+        PartRole::RingHousing => {
+            subtitle = format!("OD {:.1} x ID {:.1} mm", rep.dims.housing_od_mm, rep.dims.housing_id_mm);
+        }
+        PartRole::RingGearInsert => match &d.gearbox {
+            GearboxSpec::Planetary(g) => {
+                subtitle = format!("{}T internal | Split nested sleeve", g.ring_teeth);
+            }
+            GearboxSpec::Cycloidal(c) => {
+                subtitle = format!("{} pins @ R{:.1} mm", c.pin_count, c.pin_circle_radius_mm);
+            }
+        },
+        PartRole::PlanetCarrier => {
+            subtitle = format!("h6 Ø{:.1} mm | {}x output bolts", cots.main_output_bearing.bore_mm, d.housing.output_bolt_count);
+        }
+        PartRole::RearEndbell => {
+            subtitle = format!("Flange Ø{:.1} mm | Seat Ø{:.1} H7", rep.dims.endbell_od_mm, cots.rotor_bearing.od_mm);
+        }
+        PartRole::RotorBell => {
+            subtitle = format!("Bell Ø{:.1} mm | Back-iron {:.1} mm", rep.dims.rotor_bell_od_mm, d.manufacturing.rotor_back_iron_thickness_mm);
+        }
+        PartRole::MagnetPoles => {
+            subtitle = format!("{} N52SH poles (Alt N/S)", d.motor.pole_pairs * 2);
+        }
+        PartRole::CopperWindings => {
+            let ph = match inst.winding_phase {
+                Some(0) => "Phase U",
+                Some(1) => "Phase V",
+                Some(2) => "Phase W",
+                _ => "3-Phase Copper",
+            };
+            subtitle = format!("{ph} | AWG {}x{} ({}T {}Y)", rep.emag.wire_spec.awg, rep.emag.strands_in_hand, rep.emag.turns_per_coil, rep.emag.parallel_paths);
+        }
+        PartRole::StatorCore => {
+            subtitle = format!("{} slots | OD {:.1} mm", d.motor.slot_count, d.motor.stator_od_mm);
+        }
+        PartRole::Bearings => {
+            subtitle = format!("{} / {}", cots.main_output_bearing.sku, cots.rotor_bearing.sku);
+        }
+        PartRole::Fasteners => {
+            subtitle = format!("{} / DIN 6325 Ø{:.1} / {}", cots.housing_bolt.label, cots.planet_or_output_pin.diameter_mm, cots.housing_bore_circlip.sku);
+        }
+        PartRole::DriverBoard => {
+            subtitle = format!("{:.0}V Annular FOC PCBA + Hall Enc", d.motor.bus_voltage_v);
+        }
+    }
+
+    let (material_or_sku, fab_route) = match role {
+        PartRole::SunGear => (d.gear_material.label().to_string(), pm.sun_or_cam.short_tag().to_string()),
+        PartRole::PlanetGear => (d.gear_material.label().to_string(), pm.planet_or_disc.short_tag().to_string()),
+        PartRole::RingGearInsert => (d.gear_material.label().to_string(), pm.ring_insert.short_tag().to_string()),
+        PartRole::RingHousing => (d.housing_material.label().to_string(), pm.ring_housing.short_tag().to_string()),
+        PartRole::PlanetCarrier => (d.carrier_material.label().to_string(), pm.planet_carrier.short_tag().to_string()),
+        PartRole::RotorBell => ("Steel / Al 7075".to_string(), pm.rotor_bell.short_tag().to_string()),
+        PartRole::RearEndbell => (d.housing_material.label().to_string(), pm.rear_endbell.short_tag().to_string()),
+        PartRole::StatorCore => (
+            match &d.manufacturing.motor_source {
+                MotorSourceMode::FramelessCotsKit { kit_sku } => kit_sku.clone(),
+                MotorSourceMode::CustomLaminationDxf => "M19 / M250-35A Steel".to_string(),
+            },
+            if d.manufacturing.motor_source.is_frameless_kit() {
+                "BUY COTS Kit".to_string()
+            } else {
+                "Laser / Stamp 0.2mm".to_string()
+            },
+        ),
+        PartRole::CopperWindings => ("AWG Enamel Cu".to_string(), "Wound Coils".to_string()),
+        PartRole::MagnetPoles => (
+            if d.manufacturing.use_standard_block_magnets && !d.manufacturing.motor_source.is_frameless_kit() {
+                cots.rotor_block_magnet.sku.to_string()
+            } else {
+                "N52SH Arcs".to_string()
+            },
+            "BUY Commodity".to_string(),
+        ),
+        PartRole::Bearings => (cots.main_output_bearing.sku.to_string(), "BUY COTS".to_string()),
+        PartRole::Fasteners => (
+            format!("{} / {}", cots.housing_bolt.label, cots.output_bolt.label),
+            effective_thread_prep(d).label().to_string(),
+        ),
+        PartRole::DriverBoard => ("FR4 4-Layer PCBA".to_string(), "Electronics".to_string()),
+    };
+
+    let _ = PartFabMethod::CncMillTurn;
+    HoveredPartInfo {
+        role,
+        title,
+        subtitle,
+        material_or_sku,
+        fab_route,
+        mass_g: studio.part_mass_g(role),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_world_ray_and_front_triangle_picking_work() {
+        let cam_tf = Transform::from_xyz(0.0, 0.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let (orig, dir) = viewport_cursor_world_ray(
+            Vec2::new(500.0, 300.0),
+            Vec2::new(100.0, 100.0),
+            Vec2::new(800.0, 400.0),
+            cam_tf,
+            std::f32::consts::FRAC_PI_4,
+        );
+        assert!((orig - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5);
+        assert!((dir - Vec3::NEG_Z).length() < 1e-4);
+
+        let a = Vec3::new(-0.1, -0.1, 0.0);
+        let b = Vec3::new(0.1, -0.1, 0.0);
+        let c = Vec3::new(0.0, 0.1, 0.0);
+        // CCW triangle facing +Z hits cleanly from +Z camera; back-facing CW triangle is culled
+        let hit = ray_triangle_front(orig, dir, a, b, c);
+        assert!(hit.is_some_and(|t| (t - 1.0).abs() < 1e-4));
+        assert!(ray_triangle_front(orig, dir, a, c, b).is_none());
+
+        // Hollow annulus ray hit captures magnet gap rays at r_out before stator windings inside r_in
+        let ann_hit = ray_intersects_annulus_y(
+            Vec3::new(0.0, 0.0, 0.1),
+            Vec3::NEG_Z,
+            0.030,
+            0.035,
+            -0.010,
+            0.010,
+        );
+        assert!(ann_hit.is_some_and(|t| (t - 0.065).abs() < 1e-4));
+        // Ray straight down the central bore (x=0, z=0) misses the annulus cleanly
+        assert!(
+            ray_intersects_annulus_y(
+                Vec3::new(0.0, 0.05, 0.0),
+                Vec3::NEG_Y,
+                0.030,
+                0.035,
+                -0.010,
+                0.010
+            )
+            .is_none()
+        );
     }
 }

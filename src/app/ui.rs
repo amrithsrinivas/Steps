@@ -8,8 +8,9 @@ use egui::{Color32, CornerRadius, LayerId, RichText, Stroke, Ui, UiBuilder, Vec2
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 
 use crate::design::{
-    BuildStyle, DesignPreset, GearboxKind, GearboxSpec, IssueSeverity, MaterialPreset, StatorKind,
-    StatorTopology,
+    BuildStyle, DesignPreset, EngineeringMode, FRAMELESS_MOTOR_KITS, FabricationProcess,
+    GearboxKind, GearboxSpec, IssueSeverity, MaterialPreset, MotorSourceMode, PartFabMethod,
+    StatorKind, StatorTopology, ThreadPrep, effective_thread_prep, synthesize_from_requirements,
 };
 use crate::geometry::PartRole;
 use crate::sim::{SimSample, TestbenchMode};
@@ -231,15 +232,23 @@ pub fn studio_ui_system(
                 ui.add_space(4.0);
                 if key_button(
                     ui,
-                    "EXPORT 3MF",
+                    "MFG PACK (.ZIP)",
                     ButtonTone::PrimaryOrange,
-                    Vec2::new(92.0, 28.0),
+                    Vec2::new(108.0, 28.0),
                 )
+                .on_hover_text("Export complete fabrication package: AP214 STEP, R2010 DXF, Compensated STL, 3MF, COTS BOM CSV, Tolerances CSV, Assembly Guide")
                 .clicked()
+                {
+                    begin_export(ExportKind::ManufacturingPack, &mut studio, &io_channel);
+                }
+                if key_button(ui, "3MF", ButtonTone::Neutral, Vec2::new(42.0, 28.0))
+                    .on_hover_text("Export multi-material 3MF assembly")
+                    .clicked()
                 {
                     begin_export(ExportKind::ThreeMf, &mut studio, &io_channel);
                 }
-                if key_button(ui, "EXPORT STLS", ButtonTone::Neutral, Vec2::new(92.0, 28.0))
+                if key_button(ui, "STLS", ButtonTone::Neutral, Vec2::new(46.0, 28.0))
+                    .on_hover_text("Export print-compensated binary STLs")
                     .clicked()
                 {
                     begin_export(ExportKind::StlPack, &mut studio, &io_channel);
@@ -381,6 +390,91 @@ pub fn studio_ui_system(
 
                     design_changed |= render_readiness_card(ui, &mut studio);
 
+                    let synth_summary = format!(
+                        "{:.0}Nm / {:.0}RPM @ {:.0}V",
+                        studio.synth_req.cont_torque_nm,
+                        studio.synth_req.max_output_rpm,
+                        studio.synth_req.bus_voltage_v
+                    );
+                    if collapsible_section_header(
+                        ui,
+                        "cfg_synth_req",
+                        "SPEC SYNTHESIZER",
+                        &synth_summary,
+                        &mut studio.synth_open,
+                    ) {
+                        param_control(
+                            ui,
+                            "Cont Torque",
+                            &mut studio.synth_req.cont_torque_nm,
+                            2.0..=60.0,
+                            1.0,
+                            "Nm",
+                            1,
+                        );
+                        param_control(
+                            ui,
+                            "Peak Torque",
+                            &mut studio.synth_req.peak_torque_nm,
+                            5.0..=140.0,
+                            2.0,
+                            "Nm",
+                            1,
+                        );
+                        param_control(
+                            ui,
+                            "Max RPM",
+                            &mut studio.synth_req.max_output_rpm,
+                            30.0..=900.0,
+                            15.0,
+                            "RPM",
+                            0,
+                        );
+                        param_control(
+                            ui,
+                            "Bus Voltage",
+                            &mut studio.synth_req.bus_voltage_v,
+                            12.0..=60.0,
+                            4.0,
+                            "V",
+                            0,
+                        );
+                        param_control(
+                            ui,
+                            "Max OD",
+                            &mut studio.synth_req.max_od_mm,
+                            60.0..=145.0,
+                            2.0,
+                            "mm",
+                            0,
+                        );
+                        ui.add_space(3.0);
+                        let synth_w = ui.available_width().max(120.0);
+                        if key_button(
+                            ui,
+                            "SYNTHESIZE ACTUATOR FROM SPECS",
+                            ButtonTone::SelectedDark,
+                            Vec2::new(synth_w, 26.0),
+                        )
+                        .clicked()
+                        {
+                            let mut req = studio.synth_req.clone();
+                            req.gearbox_kind = studio.design.gearbox.kind();
+                            req.fab_process = studio.design.manufacturing.fabrication_process;
+                            req.motor_source = studio.design.manufacturing.motor_source.clone();
+                            req.housing_material = studio.design.housing_material;
+                            req.gear_material = studio.design.gear_material;
+                            req.carrier_material = studio.design.carrier_material;
+                            let synth_design = synthesize_from_requirements(&req);
+                            studio.load_design(synth_design, None);
+                            studio.status_banner = Some((
+                                format!("Synthesized {}", studio.design.name),
+                                false,
+                            ));
+                        }
+                        ui.add_space(4.0);
+                    }
+
                     section_header(ui, "GEOMETRY & SCALE");
                     let gb_kind = studio.design.gearbox.kind();
                     let gb_btn_w = ((ui.available_width() - 4.0) * 0.5).floor().max(80.0);
@@ -429,6 +523,42 @@ pub fn studio_ui_system(
                     let mut od_mm = studio.validation.dims.housing_od_mm;
                     if param_control(ui, "Outer Diameter", &mut od_mm, 58.0..=145.0, 2.0, "mm", 1) {
                         studio.design.scale_to_outer_diameter(od_mm);
+                        design_changed = true;
+                    }
+                    let (eb_min, eb_max) = studio.design.endbell_od_bounds(
+                        studio.validation.dims.housing_od_mm,
+                        &studio.validation.cots,
+                    );
+                    let mut eb_od_mm = studio.validation.dims.endbell_od_mm.clamp(eb_min, eb_max);
+                    let eb_is_auto = studio.design.housing.endbell_od_mm <= 0.5;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Endbell Diameter")
+                                .font(font_sans_medium(12.0))
+                                .color(palette::CARBON_TEXT),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !eb_is_auto
+                                && key_button(ui, "AUTO", ButtonTone::Neutral, Vec2::new(40.0, 18.0))
+                                    .on_hover_text("Reset rear endbell flush with barrel mounting collar")
+                                    .clicked()
+                            {
+                                studio.design.housing.endbell_od_mm = 0.0;
+                                design_changed = true;
+                            }
+                            ui.label(
+                                RichText::new(if eb_is_auto {
+                                    format!("{eb_od_mm:.1} mm (Auto)")
+                                } else {
+                                    format!("{eb_od_mm:.1} mm")
+                                })
+                                .font(font_mono_medium(11.0))
+                                .color(palette::CARBON_TEXT),
+                            );
+                        });
+                    });
+                    if thin_track_slider(ui, &mut eb_od_mm, eb_min..=eb_max) {
+                        studio.design.housing.endbell_od_mm = (eb_od_mm * 2.0).round() * 0.5;
                         design_changed = true;
                     }
                     ui.label(
@@ -541,6 +671,11 @@ pub fn studio_ui_system(
                     });
                     if thin_track_slider(ui, &mut speed_bias, 0.0..=1.0) {
                         studio.design.motor.kv_rpm_per_v = 55.0 + speed_bias * 145.0;
+                        if studio.design.motor.auto_sync_emag {
+                            studio.design.motor.turns_per_coil = 0;
+                            let em = crate::design::analyze_stator_emag(&studio.design);
+                            studio.design.motor.turns_per_coil = em.turns_per_coil;
+                        }
                         design_changed = true;
                     }
 
@@ -564,6 +699,120 @@ pub fn studio_ui_system(
                                 }
                             });
                     });
+
+                    section_header(ui, "MANUFACTURING & COTS");
+                    let eng_mode = studio.design.manufacturing.engineering_mode;
+                    let eng_w = ((ui.available_width() - 4.0) * 0.5).floor().max(80.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for mode in EngineeringMode::ALL {
+                            let tone = if eng_mode == mode {
+                                ButtonTone::SelectedDark
+                            } else {
+                                ButtonTone::Neutral
+                            };
+                            if key_button(ui, mode.short_tag(), tone, Vec2::new(eng_w, 24.0))
+                                .on_hover_text(mode.label())
+                                .clicked()
+                                && eng_mode != mode
+                            {
+                                studio.design.manufacturing.engineering_mode = mode;
+                                if mode == EngineeringMode::CotsSnapped {
+                                    studio.design.snap_to_cots();
+                                }
+                                design_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(3.0);
+
+                    let fab_now = studio.design.manufacturing.fabrication_process;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Process")
+                                .font(font_sans_medium(12.0))
+                                .color(palette::CARBON_TEXT),
+                        );
+                        egui::ComboBox::from_id_salt("cfg_fab_process")
+                            .width(ui.available_width())
+                            .selected_text(fab_now.label())
+                            .show_ui(ui, |ui| {
+                                for proc in FabricationProcess::ALL {
+                                    if ui.selectable_label(fab_now == proc, proc.label()).clicked()
+                                        && fab_now != proc
+                                    {
+                                        studio.design.apply_fabrication_process(proc);
+                                        design_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(2.0);
+
+                    let src_label = studio.design.manufacturing.motor_source.label();
+                    let is_frameless = studio.design.manufacturing.motor_source.is_frameless_kit();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Motor")
+                                .font(font_sans_medium(12.0))
+                                .color(palette::CARBON_TEXT),
+                        );
+                        egui::ComboBox::from_id_salt("cfg_motor_source")
+                            .width(ui.available_width())
+                            .selected_text(src_label)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(!is_frameless, "Stator Lamination DXF + Magnets")
+                                    .clicked()
+                                    && is_frameless
+                                {
+                                    studio.design.manufacturing.motor_source =
+                                        MotorSourceMode::CustomLaminationDxf;
+                                    design_changed = true;
+                                }
+                                for kit in FRAMELESS_MOTOR_KITS {
+                                    let sel = matches!(
+                                        &studio.design.manufacturing.motor_source,
+                                        MotorSourceMode::FramelessCotsKit { kit_sku } if kit_sku == kit.sku
+                                    );
+                                    let opt = format!(
+                                        "{} ({:.0}x{:.0}mm, {:.0}Kv)",
+                                        kit.sku, kit.od_mm, kit.height_mm, kit.kv_rpm_per_v
+                                    );
+                                    if ui.selectable_label(sel, opt).clicked() && !sel {
+                                        studio.design.apply_frameless_kit(kit.sku);
+                                        design_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    let cots_snap = &studio.validation.cots;
+                    ui.label(
+                        RichText::new(format!(
+                            "COTS: {} | {} | {} | {} | {} | L10h {:.0}h",
+                            cots_snap.main_output_bearing.sku,
+                            cots_snap.rotor_bearing.sku,
+                            cots_snap.planet_or_cam_bearing.sku,
+                            cots_snap.housing_bolt.label,
+                            cots_snap.output_lip_seal.sku,
+                            studio.validation.bearing_l10h_hours,
+                        ))
+                        .font(font_mono_regular(10.0))
+                        .color(palette::GRAPHITE_TEXT),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "EM/SF: AWG{}x{} ({}T {}Y) | Bt={:.2}T | PinSF={:.1}x",
+                            studio.validation.emag.wire_spec.awg,
+                            studio.validation.emag.strands_in_hand,
+                            studio.validation.emag.turns_per_coil,
+                            studio.validation.emag.parallel_paths,
+                            studio.validation.emag.tooth_flux_b_t,
+                            studio.validation.pin_shear_sf,
+                        ))
+                        .font(font_mono_regular(10.0))
+                        .color(palette::ELECTRIC_BLUE_DARK),
+                    );
 
                 }
                 LeftTab::Advanced => {
@@ -881,7 +1130,7 @@ pub fn studio_ui_system(
                                 );
                             }
                         }
-                        design_changed |= param_control(
+                        if param_control(
                             ui,
                             "Cont Current",
                             &mut m.cont_current_a,
@@ -889,7 +1138,10 @@ pub fn studio_ui_system(
                             1.0,
                             "A",
                             1,
-                        );
+                        ) {
+                            m.auto_sync_emag = false;
+                            design_changed = true;
+                        }
                         design_changed |= param_control(
                             ui,
                             "Peak Current",
@@ -899,7 +1151,7 @@ pub fn studio_ui_system(
                             "A",
                             1,
                         );
-                        design_changed |= param_control(
+                        if param_control(
                             ui,
                             "Phase R",
                             &mut m.phase_resistance_ohm,
@@ -907,7 +1159,169 @@ pub fn studio_ui_system(
                             0.01,
                             "Ohm",
                             3,
+                        ) {
+                            m.auto_sync_emag = false;
+                            design_changed = true;
+                        }
+                        design_changed |= ui
+                            .checkbox(
+                                &mut m.auto_sync_emag,
+                                "Couple Winding -> Kv / R_ph / L_ph / Thermal",
+                            )
+                            .changed();
+                        let turns_ch =
+                            int_stepper(ui, "Turns / Tooth", &mut m.turns_per_coil, 3..=72);
+                        let par_ch = int_stepper(
+                            ui,
+                            "Parallel Paths (1Y/2Y)",
+                            &mut m.winding_parallel_paths,
+                            1..=2,
                         );
+                        if turns_ch || par_ch {
+                            m.auto_sync_emag = true;
+                            design_changed = true;
+                        }
+                        ui.label(
+                            RichText::new(format!(
+                                "AWG {} x{} | {:.1}m Cu | Fill {:.0}% | kw={:.3} | Bt={:.2}T",
+                                studio.validation.emag.wire_spec.awg,
+                                studio.validation.emag.strands_in_hand,
+                                studio.validation.emag.wire_length_total_m,
+                                studio.validation.emag.actual_copper_fill * 100.0,
+                                studio.validation.emag.winding_factor_kw,
+                                studio.validation.emag.tooth_flux_b_t,
+                            ))
+                            .font(font_mono_regular(10.0))
+                            .color(palette::GRAPHITE_TEXT),
+                        );
+                    }
+
+                    let mfg_sum = format!(
+                        "{} · {}",
+                        studio.design.manufacturing.fabrication_process.short_tag(),
+                        effective_thread_prep(&studio.design).label(),
+                    );
+                    if collapsible_section_header(
+                        ui,
+                        "adv_mfg",
+                        "MANUFACTURING & DFM",
+                        &mfg_sum,
+                        &mut studio.advanced_open.mfg,
+                    ) {
+                        design_changed |= ui
+                            .checkbox(
+                                &mut studio.design.manufacturing.split_ring_housing,
+                                "Split Ring Gear Insert (Wire-EDM / CNC)",
+                            )
+                            .changed();
+
+                        let prep_now = studio.design.manufacturing.thread_prep;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Threads")
+                                    .font(font_sans_medium(12.0))
+                                    .color(palette::CARBON_TEXT),
+                            );
+                            egui::ComboBox::from_id_salt("adv_thread_prep")
+                                .width(ui.available_width())
+                                .selected_text(prep_now.label())
+                                .show_ui(ui, |ui| {
+                                    for tp in ThreadPrep::ALL {
+                                        if ui.selectable_label(prep_now == tp, tp.label()).clicked()
+                                        {
+                                            studio.design.manufacturing.thread_prep = tp;
+                                            design_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+
+                        design_changed |= param_control(
+                            ui,
+                            "STL Contour Comp",
+                            &mut studio.design.manufacturing.xy_contour_comp_mm,
+                            -0.25..=0.25,
+                            0.01,
+                            "mm",
+                            2,
+                        );
+                        design_changed |= param_control(
+                            ui,
+                            "STL Hole Exp",
+                            &mut studio.design.manufacturing.hole_expansion_comp_mm,
+                            0.0..=0.40,
+                            0.02,
+                            "mm",
+                            2,
+                        );
+                        design_changed |= param_control(
+                            ui,
+                            "Encoder Mag OD",
+                            &mut studio.design.manufacturing.encoder_magnet_dia_mm,
+                            4.0..=10.0,
+                            0.5,
+                            "mm",
+                            1,
+                        );
+                        design_changed |= ui
+                            .checkbox(
+                                &mut studio.design.manufacturing.use_standard_block_magnets,
+                                "Standard Commodity N52SH Block Magnets",
+                            )
+                            .changed();
+                        design_changed |= param_control(
+                            ui,
+                            "Rotor Back-Iron",
+                            &mut studio.design.manufacturing.rotor_back_iron_thickness_mm,
+                            1.0..=3.8,
+                            0.1,
+                            "mm",
+                            1,
+                        );
+                        design_changed |= param_control(
+                            ui,
+                            "Load Moment Arm",
+                            &mut studio.design.manufacturing.load_moment_arm_mm,
+                            30.0..=450.0,
+                            10.0,
+                            "mm",
+                            0,
+                        );
+
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new("PER-PART PROCESS ROUTES")
+                                .font(font_mono_semibold(10.0))
+                                .color(palette::GRAPHITE_TEXT),
+                        );
+                        let mut proc_row = |id_tag: &str, lbl: &str, field: &mut PartFabMethod| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(lbl)
+                                        .font(font_sans_medium(11.0))
+                                        .color(palette::CARBON_TEXT),
+                                );
+                                egui::ComboBox::from_id_salt(id_tag)
+                                    .width(ui.available_width())
+                                    .selected_text(field.short_tag())
+                                    .show_ui(ui, |ui| {
+                                        for m in PartFabMethod::ALL {
+                                            if ui.selectable_label(*field == m, m.label()).clicked() {
+                                                *field = m;
+                                                design_changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+                        };
+                        let pm = studio.design.manufacturing.part_processes_mut();
+                        proc_row("proc_hb", "Housing Barrel", &mut pm.ring_housing);
+                        proc_row("proc_ri", "Ring Insert", &mut pm.ring_insert);
+                        proc_row("proc_car", "Output Carrier", &mut pm.planet_carrier);
+                        proc_row("proc_sun", "Sun / Cam", &mut pm.sun_or_cam);
+                        proc_row("proc_pl", "Planets / Discs", &mut pm.planet_or_disc);
+                        proc_row("proc_rb", "Rotor Bell", &mut pm.rotor_bell);
+                        proc_row("proc_eb", "Rear Endbell", &mut pm.rear_endbell);
                     }
 
                     let mat_sum = format!(
@@ -959,11 +1373,12 @@ pub fn studio_ui_system(
                             ButtonTone::Neutral,
                             Vec2::new(btn_w, 26.0),
                         )
-                        .on_hover_text("Hide outer housing, rotor bell, and rear endbell")
+                        .on_hover_text("Hide outer housing, ring insert, rotor bell, and rear endbell")
                         .clicked()
                         {
                             studio.hidden_parts.clear();
                             studio.set_part_visible(PartRole::RingHousing, false);
+                            studio.set_part_visible(PartRole::RingGearInsert, false);
                             studio.set_part_visible(PartRole::RotorBell, false);
                             studio.set_part_visible(PartRole::RearEndbell, false);
                         }
@@ -1030,8 +1445,16 @@ pub fn studio_ui_system(
                                 );
                             }
 
-                            let count = PartRole::ALL.len();
-                            for (idx, role) in PartRole::ALL.iter().copied().enumerate() {
+                            let active_roles: Vec<PartRole> = PartRole::ALL
+                                .iter()
+                                .copied()
+                                .filter(|&r| {
+                                    r != PartRole::RingGearInsert
+                                        || studio.design.manufacturing.split_ring_housing
+                                })
+                                .collect();
+                            let count = active_roles.len();
+                            for (idx, role) in active_roles.iter().copied().enumerate() {
                                 let mut vis = studio.is_part_visible(role);
                                 let mass_g = studio.part_mass_g(role);
                                 if component_table_row(
@@ -1051,17 +1474,102 @@ pub fn studio_ui_system(
                     ui.add_space(6.0);
                     let visible_count = PartRole::ALL
                         .iter()
-                        .filter(|&&r| studio.is_part_visible(r))
+                        .filter(|&&r| {
+                            (r != PartRole::RingGearInsert
+                                || studio.design.manufacturing.split_ring_housing)
+                                && studio.is_part_visible(r)
+                        })
                         .count();
+                    let active_total = if studio.design.manufacturing.split_ring_housing {
+                        PartRole::ALL.len()
+                    } else {
+                        PartRole::ALL.len() - 1
+                    };
                     ui.label(
                         RichText::new(format!(
-                            "Showing {visible_count}/{} layers  |  Total: {:.0} g",
-                            PartRole::ALL.len(),
+                            "Showing {visible_count}/{active_total} layers  |  Total: {:.0} g",
                             studio.validation.mass.total_mass_g
                         ))
                         .font(font_mono_regular(10.5))
                         .color(palette::GRAPHITE_TEXT),
                     );
+
+                    section_header(ui, "SOURCED COTS HARDWARE");
+                    let cots_b = &studio.validation.cots;
+                    egui::Frame::NONE
+                        .fill(palette::PAPER_SURFACE)
+                        .stroke(Stroke::new(1.0, palette::BORDER))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            let lines = [
+                                ("Output Brg", cots_b.main_output_bearing.sku.to_string()),
+                                ("Rotor Brg", cots_b.rotor_bearing.sku.to_string()),
+                                (
+                                    "Planet/Cam Brg",
+                                    format!(
+                                        "{} x{}",
+                                        cots_b.planet_or_cam_bearing.sku,
+                                        cots_b.planet_or_cam_bearing_count
+                                    ),
+                                ),
+                                (
+                                    "Screws (H/R/O)",
+                                    format!(
+                                        "{}/{}/{} DIN 912",
+                                        cots_b.housing_bolt.label,
+                                        cots_b.ring_bolt.label,
+                                        cots_b.output_bolt.label
+                                    ),
+                                ),
+                                (
+                                    "Drive Pins",
+                                    format!(
+                                        "DIN 6325 Ø{:.1}x{:.0}",
+                                        cots_b.planet_or_output_pin.diameter_mm,
+                                        cots_b.planet_or_output_pin_length_mm
+                                    ),
+                                ),
+                                (
+                                    "Circlips",
+                                    format!(
+                                        "{} + {}",
+                                        cots_b.housing_bore_circlip.sku,
+                                        cots_b.rotor_shaft_circlip.sku
+                                    ),
+                                ),
+                                (
+                                    "Motor",
+                                    if let Some(kit) = cots_b.frameless_kit {
+                                        kit.sku.to_string()
+                                    } else {
+                                        format!(
+                                            "AWG {} ~{}T/slot",
+                                            cots_b.recommended_awg, cots_b.recommended_turns_per_coil
+                                        )
+                                    },
+                                ),
+                            ];
+                            for (k, v) in lines {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(k)
+                                            .font(font_sans_medium(11.0))
+                                            .color(palette::GRAPHITE_TEXT),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(v)
+                                                    .font(font_mono_medium(10.5))
+                                                    .color(palette::CARBON_TEXT),
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                        });
                 }
             });
         });
@@ -1514,8 +2022,9 @@ pub fn studio_ui_system(
     }
 
     // Subtle CAD interaction hint badge on the bottom-left of the 3D stage
-    egui::Area::new(egui::Id::new("viewport_controls_hint"))
-        .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.max.y - 30.0))
+    let controls_resp = egui::Area::new(egui::Id::new("viewport_controls_hint"))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.max.y - 10.0))
         .order(egui::Order::Middle)
         .interactable(false)
         .show(ctx, |ui| {
@@ -1532,6 +2041,88 @@ pub fn studio_ui_system(
                     );
                 });
         });
+
+    // Subtle aesthetic hovered-part card stacked cleanly above the bottom-left keyboard controls pill
+    if !studio.testbench.playing
+        && studio.reset_transition.is_none()
+        && let Some(ref info) = studio.hovered_part
+        && stage_rect.width() > 220.0
+        && stage_rect.height() > 130.0
+    {
+        let card_w = 264.0_f32.min((stage_rect.width() - 24.0).max(180.0));
+        let card_bottom_y = (controls_resp.response.rect.min.y - 6.0).min(stage_rect.max.y - 36.0);
+        let rgb = info.role.swatch_rgb();
+        let sw_col = Color32::from_rgb(
+            (rgb[0] * 255.0) as u8,
+            (rgb[1] * 255.0) as u8,
+            (rgb[2] * 255.0) as u8,
+        );
+        egui::Area::new(egui::Id::new("viewport_hover_part_inspector"))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, card_bottom_y))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(0xFC, 0xFB, 0xF7, 224))
+                    .stroke(Stroke::new(1.0, palette::BORDER))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 20.0);
+                        ui.horizontal(|ui| {
+                            let (sw_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                            ui.painter().rect_filled(sw_rect, CornerRadius::same(1), sw_col);
+                            ui.label(
+                                RichText::new(info.title.to_uppercase())
+                                    .font(font_mono_semibold(10.0))
+                                    .color(palette::CARBON_TEXT),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.1} G", info.mass_g))
+                                        .font(font_mono_semibold(10.0))
+                                        .color(palette::ELECTRIC_BLUE_DARK),
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                        let (rule_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(card_w - 20.0, 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            rule_rect,
+                            0,
+                            Color32::from_rgba_unmultiplied(0xB8, 0xB3, 0xA8, 120),
+                        );
+                        ui.add_space(4.0);
+                        if !info.subtitle.is_empty() {
+                            ui.label(
+                                RichText::new(&info.subtitle)
+                                    .font(font_mono_regular(10.0))
+                                    .color(palette::GRAPHITE_TEXT),
+                            );
+                            ui.add_space(3.0);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&info.material_or_sku)
+                                    .font(font_mono_regular(10.0))
+                                    .color(palette::GRAPHITE_TEXT),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(&info.fab_route)
+                                        .font(font_mono_semibold(10.0))
+                                        .color(palette::SIGNAL_ORANGE),
+                                );
+                            });
+                        });
+                    });
+            });
+    }
 
     // Loading overlay in the center of the 3D stage while building meshes or exporting
     let show_loading = studio.loading_frames > 0 || studio.export_in_flight;
@@ -1568,6 +2159,23 @@ pub fn studio_ui_system(
 
 fn render_readiness_card(ui: &mut Ui, studio: &mut StudioState) -> bool {
     if studio.validation.is_clean() {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(0xEB, 0xF3, 0xEC))
+            .stroke(Stroke::new(1.0, palette::SAGE_GREEN))
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!(
+                        "[OK] DFM READY ({})",
+                        studio.design.manufacturing.fabrication_process.short_tag()
+                    ))
+                    .font(font_mono_semibold(10.5))
+                    .color(palette::SAGE_GREEN),
+                );
+            });
+        ui.add_space(4.0);
         return false;
     }
     let mut fixed = false;
@@ -1640,11 +2248,18 @@ fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
     let perf = &studio.performance;
     let dims = &studio.validation.dims;
     let avail_h = ui.available_height().max(220.0);
-    let rows_count = PartRole::ALL.len() as f32;
+    let active_roles: Vec<PartRole> = PartRole::ALL
+        .iter()
+        .copied()
+        .filter(|&r| {
+            r != PartRole::RingGearInsert || studio.design.manufacturing.split_ring_housing
+        })
+        .collect();
+    let rows_count = active_roles.len() as f32;
 
     // Fit all 12 BOM rows + header + footer inside available height without scrolling
     let header_h = 18.0;
-    let footer_h = 56.0;
+    let footer_h = 74.0;
     let overhead_h = header_h + footer_h + 26.0;
     let row_h = ((avail_h - overhead_h) / rows_count).clamp(14.5, 29.0);
     let compact = row_h < 19.0;
@@ -1697,7 +2312,7 @@ fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
 
             // Full-width striped component rows with swatch + proportional micro-bar + aligned mono numbers
             let bar_w = ((table_w - 200.0) * 0.35).clamp(18.0, 56.0);
-            for (idx, role) in PartRole::ALL.iter().copied().enumerate() {
+            for (idx, role) in active_roles.iter().copied().enumerate() {
                 let m_g = studio.part_mass_g(role);
                 let frac = (m_g / total_g).clamp(0.0, 1.0);
                 let (r_rect, _) =
@@ -1825,6 +2440,45 @@ fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
                         RichText::new(format!("TOTAL: {:.0} g", total_g))
                             .font(font_mono_semibold(footer_font))
                             .color(palette::CARBON_TEXT),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(format!(
+                            "BEARING L10h: {:.0}h",
+                            studio.validation.bearing_l10h_hours
+                        ))
+                        .font(font_mono_regular(footer_font))
+                        .color(palette::GRAPHITE_TEXT),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "PIN/MOM SF: {:.1} / {:.1}x",
+                            studio.validation.pin_shear_sf, studio.validation.moment_safety_factor
+                        ))
+                        .font(font_mono_regular(footer_font))
+                        .color(palette::GRAPHITE_TEXT),
+                    );
+                    ui.end_row();
+
+                    ui.label(
+                        RichText::new(format!(
+                            "WIND: AWG{}x{} ({}T)",
+                            studio.validation.emag.wire_spec.awg,
+                            studio.validation.emag.strands_in_hand,
+                            studio.validation.emag.turns_per_coil
+                        ))
+                        .font(font_mono_regular(footer_font))
+                        .color(palette::ELECTRIC_BLUE_DARK),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "B_tooth: {:.2} T (kw {:.2})",
+                            studio.validation.emag.tooth_flux_b_t,
+                            studio.validation.emag.winding_factor_kw
+                        ))
+                        .font(font_mono_regular(footer_font))
+                        .color(palette::GRAPHITE_TEXT),
                     );
                     ui.end_row();
                 });

@@ -24,6 +24,11 @@ pub struct PerformanceSummary {
     pub stress_metric_short: &'static str,
     pub winding_factor: f32,
     pub cogging_factor: f32,
+    pub bearing_l10h_hours: f32,
+    pub moment_safety_factor: f32,
+    pub pin_shear_sf: f32,
+    pub coupler_slip_sf: f32,
+    pub tooth_flux_b_t: f32,
     pub torque_speed_curve: Vec<TorqueSpeedPoint>,
 }
 
@@ -33,7 +38,7 @@ pub fn analyze_performance(design: &ActuatorDesign, ambient_temp_c: f32) -> Perf
     let m = &design.motor;
     let ratio = report.dims.gear_ratio;
 
-    let winding_factor = m.stator_topology.winding_factor(m.slot_count, m.pole_pairs);
+    let winding_factor = report.emag.winding_factor_kw;
     let cogging_factor = m.stator_topology.cogging_factor();
     // Normalized relative to baseline concentrated stator k_w ~ 0.90
     let kt_motor = m.kt_nm_per_a() * (winding_factor / 0.90).clamp(0.92, 1.07);
@@ -149,6 +154,11 @@ pub fn analyze_performance(design: &ActuatorDesign, ambient_temp_c: f32) -> Perf
         stress_metric_short,
         winding_factor,
         cogging_factor,
+        bearing_l10h_hours: report.bearing_l10h_hours,
+        moment_safety_factor: report.moment_safety_factor,
+        pin_shear_sf: report.pin_shear_sf,
+        coupler_slip_sf: report.coupler_slip_sf,
+        tooth_flux_b_t: report.emag.tooth_flux_b_t,
         torque_speed_curve,
     }
 }
