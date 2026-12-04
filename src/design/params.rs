@@ -1,3 +1,22 @@
+//! Parametric actuator schema, material properties, planetary/cycloidal gear geometry,
+//! and 3-phase Y-connected FOC/SVPWM motor helpers.
+//!
+//! ## Locked Electrical & Thermal Convention (3-Phase Y-Connected FOC under Linear SVPWM)
+//! - Current ratings (`cont_current_a`, `peak_current_a`) are **amplitude-invariant peak-phase
+//!   q-axis currents** $I_q$ ($I_d = 0$ surface-PM control).
+//! - Maximum linear SVPWM phase peak voltage is $V_{\text{ph,pk,max}} = V_{\text{bus}} / \sqrt{3}$
+//!   (equivalently $V_{\text{LL,pk,max}} = V_{\text{bus}}$).
+//! - Motor velocity constant $K_v$ is no-load RPM per DC bus Volt under SVPWM:
+//!   $$K_v = \frac{60}{2\pi}\frac{\sqrt{3}}{2 K_t}, \qquad
+//!   K_t = \frac{60}{2\pi}\frac{\sqrt{3}}{2 K_v} \;\text{[N}\cdot\text{m/A}_{\text{pk}}\text{]}$$
+//! - Peak phase back-EMF constant is $K_e^{\text{ph,pk}} = \frac{2}{3} K_t$ [V_pk/(rad/s)],
+//!   preserving exact electromechanical power balance $P = \frac{3}{2} E_{\text{ph,pk}} I_q = K_t I_q \omega_m$.
+//! - Phase resistance `phase_resistance_ohm` is stored at **20 °C** ($R_{20}$) and scaled dynamically via
+//!   $R_{\text{ph}}(T) = R_{20}\big(1 + 0.00393\,(T - 20)\big)$, with 3-phase copper loss
+//!   $P_{\text{cu}}(T) = \frac{3}{2} I_q^2 R_{\text{ph}}(T)$.
+//! - Voltage-limited $I_q(\omega_m)$ satisfies the full synchronous-reactance circle:
+//!   $$(R_{\text{ph}}(T) I_q + K_e^{\text{ph,pk}}\omega_m)^2 + (p\,\omega_m L_{\text{ph}} I_q)^2 \le (V_{\text{bus}}/\sqrt{3})^2.$$
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Engineering material preset with mechanical, thermal, and appearance properties.
@@ -172,24 +191,92 @@ impl PlanetaryGearboxParams {
         1.0 + (self.ring_teeth as f32) / (self.sun_teeth as f32)
     }
 
+    /// Standard (unshifted) sun pitch radius r_s = 0.5 * m * Z_s (transverse module `module_mm`).
     pub fn sun_pitch_radius_mm(&self) -> f32 {
         0.5 * self.module_mm * (self.sun_teeth as f32)
     }
 
+    /// Standard (unshifted) planet pitch radius r_p = 0.5 * m * Z_p.
     pub fn planet_pitch_radius_mm(&self) -> f32 {
         0.5 * self.module_mm * (self.planet_teeth as f32)
     }
 
+    /// Standard (unshifted) ring pitch radius r_r = 0.5 * m * Z_r.
     pub fn ring_pitch_radius_mm(&self) -> f32 {
         0.5 * self.module_mm * (self.ring_teeth as f32)
     }
 
-    /// Planet orbit center radius R_c = m * (Z_s + Z_p) / 2.
-    pub fn carrier_orbit_radius_mm(&self) -> f32 {
+    /// Unshifted reference center distance a_0 = 0.5 * m * (Z_s + Z_p).
+    pub fn reference_center_distance_mm(&self) -> f32 {
         self.sun_pitch_radius_mm() + self.planet_pitch_radius_mm()
     }
 
-    /// Effective profile shift on internal ring gear to keep zero center-distance shift.
+    /// True working transverse pressure angle `alpha_w` (radians) solved via Newton-Raphson on
+    /// `inv(alpha_w) = inv(alpha) + 2*(x_s + x_p)*tan(alpha) / (Z_s + Z_p)`.
+    /// Because `ring_profile_shift() = x_s + 2*x_p` and `Z_r = Z_s + 2*Z_p`, we have
+    /// `(x_r - x_p) / (Z_r - Z_p) == (x_s + x_p) / (Z_s + Z_p)`, so both sun-planet and
+    /// planet-ring meshes share the exact same `alpha_w` and working center distance `a_w`.
+    pub fn working_pressure_angle_rad(&self) -> f32 {
+        let alpha = self.pressure_angle_deg.clamp(14.5, 30.0).to_radians();
+        let x_sum = self.profile_shift_sun + self.profile_shift_planet;
+        let z_sum = (self.sun_teeth + self.planet_teeth).max(16) as f32;
+        if x_sum.abs() < 1e-6 {
+            return alpha;
+        }
+        let inv_alpha = alpha.tan() - alpha;
+        let target_inv = (inv_alpha + 2.0 * x_sum * alpha.tan() / z_sum).max(1e-6);
+        let mut aw = alpha.clamp(0.05, 1.25);
+        for _ in 0..12 {
+            let t = aw.tan();
+            let f = (t - aw) - target_inv;
+            let df = t * t; // d/da (tan a - a) = sec^2(a) - 1 = tan^2(a)
+            if df < 1e-8 {
+                break;
+            }
+            let step = (f / df).clamp(-0.25, 0.25);
+            aw = (aw - step).clamp(0.05, 1.25);
+            if f.abs() < 1e-7 {
+                break;
+            }
+        }
+        aw
+    }
+
+    /// True shifted working center distance (carrier orbit radius) a_w = a_0 * cos(alpha) / cos(alpha_w).
+    pub fn carrier_orbit_radius_mm(&self) -> f32 {
+        let a0 = self.reference_center_distance_mm();
+        let alpha = self.pressure_angle_deg.clamp(14.5, 30.0).to_radians();
+        let aw = self.working_pressure_angle_rad();
+        a0 * (alpha.cos() / aw.cos().max(0.25))
+    }
+
+    /// Dimensionless center-distance modification coefficient y = (a_w - a_0) / m.
+    pub fn center_distance_shift_coeff(&self) -> f32 {
+        let m = self.module_mm.max(0.1);
+        (self.carrier_orbit_radius_mm() - self.reference_center_distance_mm()) / m
+    }
+
+    /// Standard ISO 21771 / DIN 3960 tip-shortening coefficient k = (x_s + x_p) - y >= 0
+    /// so external sun-planet meshes maintain nominal `0.25 * m` tip-root radial clearance.
+    pub fn tip_shortening_coeff(&self) -> f32 {
+        let x_sum = self.profile_shift_sun + self.profile_shift_planet;
+        (x_sum - self.center_distance_shift_coeff()).max(0.0)
+    }
+
+    /// Working pitch radii `(r_ws, r_wp, r_wr)` at the true shifted center distance `a_w`.
+    pub fn working_pitch_radii_mm(&self) -> (f32, f32, f32) {
+        let alpha = self.pressure_angle_deg.clamp(14.5, 30.0).to_radians();
+        let aw = self.working_pressure_angle_rad();
+        let scale = alpha.cos() / aw.cos().max(0.25);
+        (
+            self.sun_pitch_radius_mm() * scale,
+            self.planet_pitch_radius_mm() * scale,
+            self.ring_pitch_radius_mm() * scale,
+        )
+    }
+
+    /// Effective profile shift on internal ring gear `x_r = x_s + 2*x_p`, matching the working
+    /// center distance `a_w` identically across both sun-planet and planet-ring meshes.
     pub fn ring_profile_shift(&self) -> f32 {
         self.profile_shift_sun + 2.0 * self.profile_shift_planet
     }
@@ -199,14 +286,34 @@ impl PlanetaryGearboxParams {
         m * self.sun_teeth as f32 - 2.0 * m * (1.25 - self.profile_shift_sun)
     }
 
+    pub fn sun_tip_dia_mm(&self) -> f32 {
+        let m = self.module_mm.max(0.1);
+        m * self.sun_teeth as f32
+            + 2.0 * m * (1.0 + self.profile_shift_sun - self.tip_shortening_coeff())
+    }
+
     pub fn planet_root_dia_mm(&self) -> f32 {
         let m = self.module_mm.max(0.1);
         m * self.planet_teeth as f32 - 2.0 * m * (1.25 - self.profile_shift_planet)
     }
 
+    pub fn planet_tip_dia_mm(&self) -> f32 {
+        let m = self.module_mm.max(0.1);
+        m * self.planet_teeth as f32
+            + 2.0 * m * (1.0 + self.profile_shift_planet - self.tip_shortening_coeff())
+    }
+
     pub fn ring_root_dia_mm(&self) -> f32 {
         let m = self.module_mm.max(0.1);
         m * self.ring_teeth as f32 + 2.0 * m * (1.25 + self.ring_profile_shift())
+    }
+
+    pub fn ring_tip_dia_mm(&self) -> f32 {
+        let m = self.module_mm.max(0.1);
+        let r_p = self.ring_pitch_radius_mm();
+        let r_b = r_p * self.pressure_angle_deg.clamp(14.5, 30.0).to_radians().cos();
+        let r_a = (r_p - m * (1.0 - self.ring_profile_shift())).max(r_b + 0.05 * m);
+        2.0 * r_a
     }
 }
 
@@ -273,9 +380,19 @@ impl CycloidalGearboxParams {
         2.0 * (self.pin_circle_radius_mm + self.roller_radius_mm + 2.5)
     }
 
-    /// Disc hole radius required so output pins of diameter `output_pin_dia_mm` roll cleanly with eccentricity e.
+    /// Small radial running clearance (mm) on cycloidal disc output-pin holes so pins roll
+    /// smoothly without line-to-line interference.
+    pub const OUTPUT_PIN_RADIAL_CLEARANCE_MM: f32 = 0.04;
+
+    /// Disc hole radius required so output pins of diameter `pin_dia_mm` roll cleanly with
+    /// eccentricity `e` plus `OUTPUT_PIN_RADIAL_CLEARANCE_MM`.
+    pub fn disc_output_hole_radius_for_pin_mm(&self, pin_dia_mm: f32) -> f32 {
+        0.5 * pin_dia_mm + self.eccentricity_mm + Self::OUTPUT_PIN_RADIAL_CLEARANCE_MM
+    }
+
+    /// Disc hole radius using the nominal `output_pin_dia_mm` field.
     pub fn disc_output_hole_radius_mm(&self) -> f32 {
-        0.5 * self.output_pin_dia_mm + self.eccentricity_mm
+        self.disc_output_hole_radius_for_pin_mm(self.output_pin_dia_mm)
     }
 
     /// Minimum convex radius of curvature (mm) across one lobe period of the base epitrochoid.
@@ -583,33 +700,13 @@ impl StatorTopology {
                 end_turn_overhang_mm,
                 ..
             } => end_turn_overhang_mm.clamp(2.0, 9.0),
-            Self::ToroidalWound { radial_build_mm, .. } => radial_build_mm.clamp(1.2, 4.5),
+            Self::ToroidalWound {
+                radial_build_mm, ..
+            } => radial_build_mm.clamp(1.2, 4.5),
             Self::Slotless {
                 end_turn_overhang_mm,
                 ..
             } => end_turn_overhang_mm.clamp(1.6, 8.0),
-        }
-    }
-
-    /// Effective fundamental winding factor (k_w) scaling electromagnetic torque per copper turn.
-    pub fn winding_factor(&self, slot_count: u32, pole_pairs: u32) -> f32 {
-        match self {
-            Self::SlottedConcentrated { slot_fill_factor } => {
-                // High fill compensates slightly lower fractional-slot pitch factor
-                (0.86 + 0.14 * slot_fill_factor.clamp(0.3, 0.7)).clamp(0.84, 0.96)
-            }
-            Self::DistributedWound {
-                coil_pitch_slots, ..
-            } => {
-                let s = slot_count.max(6) as f32;
-                let pitch_angle =
-                    std::f32::consts::PI * (pole_pairs.max(1) as f32) * (*coil_pitch_slots as f32)
-                        / s;
-                let kp = pitch_angle.sin().abs().max(0.75);
-                (0.955 * kp).clamp(0.82, 0.966)
-            }
-            Self::ToroidalWound { .. } => 0.92,
-            Self::Slotless { .. } => 0.94,
         }
     }
 
@@ -677,19 +774,82 @@ pub struct MotorParams {
 }
 
 impl MotorParams {
-    /// Torque constant K_t = 60 / (2 * pi * K_v) in Nm/A.
+    /// Copper temperature coefficient of resistivity at 20 °C [K^-1].
+    pub const COPPER_TEMP_COEFF_PER_C: f32 = 0.00393;
+
+    /// Reference temperature for `phase_resistance_ohm` [°C].
+    pub const RESISTANCE_REF_TEMP_C: f32 = 20.0;
+
+    /// FOC peak-phase q-axis torque constant under linear SVPWM:
+    /// `K_t = (60 / (2 * pi * K_v)) * (sqrt(3) / 2)` [Nm / A_pk].
     pub fn kt_nm_per_a(&self) -> f32 {
-        60.0 / (2.0 * std::f32::consts::PI * self.kv_rpm_per_v.max(1.0))
+        (60.0 / std::f32::consts::TAU) * (3.0_f32.sqrt() * 0.5) / self.kv_rpm_per_v.max(1.0)
     }
 
-    /// Back-EMF constant K_e = 1 / (K_v * 2pi / 60) in V/(rad/s).
+    /// Convert a peak-phase torque constant `K_t` [Nm/A_pk] to no-load SVPWM velocity constant
+    /// `K_v` [RPM / V_bus]: `K_v = (60 / (2 * pi)) * (sqrt(3) / (2 * K_t))`.
+    pub fn kv_from_kt(kt_nm_per_a: f32) -> f32 {
+        (60.0 / std::f32::consts::TAU) * (3.0_f32.sqrt() * 0.5) / kt_nm_per_a.max(1e-5)
+    }
+
+    /// Peak phase back-EMF constant `K_e^(ph,pk) = (2/3) * K_t` [V_pk / (rad/s)].
+    /// Matches `E_ph,pk = V_bus / sqrt(3)` at no-load speed `omega_0 = K_v * V_bus * 2*pi/60`.
     pub fn ke_v_per_rad_s(&self) -> f32 {
-        self.kt_nm_per_a()
+        (2.0 / 3.0) * self.kt_nm_per_a()
     }
 
-    /// Line-to-line resistance in Ohms (for Y-wound 3-phase BLDC).
+    /// Linear SVPWM phase peak voltage ceiling `V_ph,pk,max = V_bus / sqrt(3)` [V_pk].
+    pub fn phase_peak_voltage_max(&self) -> f32 {
+        self.bus_voltage_v.max(0.0) / 3.0_f32.sqrt()
+    }
+
+    /// Temperature-coupled single-phase resistance `R_ph(T) = R_20 * (1 + alpha_Cu * (T - 20))` [Ohm].
+    pub fn phase_resistance_at_temp_c(&self, temp_c: f32) -> f32 {
+        let scale = (1.0 + Self::COPPER_TEMP_COEFF_PER_C * (temp_c - Self::RESISTANCE_REF_TEMP_C))
+            .max(0.25);
+        self.phase_resistance_ohm.max(1e-4) * scale
+    }
+
+    /// Line-to-line resistance at 20 °C (`2 * R_ph`, Y-connected) [Ohm].
     pub fn line_resistance_ohm(&self) -> f32 {
         2.0 * self.phase_resistance_ohm
+    }
+
+    /// 3-phase Y-connected FOC copper loss `P_cu(T) = 1.5 * I_q^2 * R_ph(T)` [W].
+    pub fn copper_loss_w_at_temp(&self, iq_a: f32, temp_c: f32) -> f32 {
+        1.5 * iq_a * iq_a * self.phase_resistance_at_temp_c(temp_c)
+    }
+
+    /// Exact SVPWM voltage-circle q-axis current bounds `[i_min, i_max]` at mechanical speed
+    /// `motor_omega_rad_s` and winding temperature `temp_c`, solving:
+    /// `(R_ph(T) * I_q + K_e^(ph,pk) * omega)^2 + (p * omega * L_ph * I_q)^2 <= (V_bus / sqrt(3))^2`.
+    /// When backdriven above no-load speed (`|E| > V_ph,max`), returns a proper regenerative braking
+    /// interval (still bounded by passive diode/reactance limits) instead of clamping to 0.
+    pub fn voltage_limited_iq_bounds(&self, motor_omega_rad_s: f32, temp_c: f32) -> (f32, f32) {
+        let r = self.phase_resistance_at_temp_c(temp_c).max(1e-4);
+        let l_h = self.phase_inductance_uh.max(0.0) * 1e-6;
+        let x = (self.pole_pairs.max(1) as f32) * motor_omega_rad_s * l_h;
+        let e = self.ke_v_per_rad_s() * motor_omega_rad_s;
+        let v_max = self.phase_peak_voltage_max();
+
+        let z2 = r * r + x * x;
+        let disc4 = z2 * v_max * v_max - (x * e) * (x * e);
+        if disc4 >= 0.0 {
+            let root = disc4.sqrt();
+            let i_min = (-r * e - root) / z2;
+            let i_max = (-r * e + root) / z2;
+            (i_min, i_max)
+        } else {
+            let i_center = (-r * e) / z2;
+            (i_center, i_center)
+        }
+    }
+
+    /// Maximum positive motoring `I_q >= 0` achievable within the SVPWM voltage circle at
+    /// `motor_omega_rad_s >= 0` and `temp_c`.
+    pub fn max_motoring_iq_a(&self, motor_omega_rad_s: f32, temp_c: f32) -> f32 {
+        let (_i_min, i_max) = self.voltage_limited_iq_bounds(motor_omega_rad_s.abs(), temp_c);
+        i_max.max(0.0)
     }
 
     /// Axial envelope height required inside the rotor bell (lamination stack + top/bot overhangs + end clearance).
@@ -975,6 +1135,19 @@ impl Default for PartProcessMatrix {
 }
 
 impl PartProcessMatrix {
+    /// Hybrid carbon-nylon matrix: SLS/MJF printed polymer housings with CNC/Wire-EDM metal gears, carrier, and rotor bell.
+    pub fn hybrid_carbon_nylon() -> Self {
+        Self {
+            ring_housing: PartFabMethod::Print3D,
+            ring_insert: PartFabMethod::WireEdm,
+            planet_carrier: PartFabMethod::CncMillTurn,
+            sun_or_cam: PartFabMethod::WireEdm,
+            planet_or_disc: PartFabMethod::WireEdm,
+            rotor_bell: PartFabMethod::CncMillTurn,
+            rear_endbell: PartFabMethod::Print3D,
+        }
+    }
+
     pub fn from_global(process: FabricationProcess) -> Self {
         match process {
             FabricationProcess::Cnc3AxisAndEdm => Self {
@@ -1090,6 +1263,31 @@ pub struct ActuatorDesign {
 }
 
 impl ActuatorDesign {
+    /// Resolve effective cycloidal `(cam_bearing_od_mm, cam_journal_dia_mm, output_pin_dia_mm)`
+    /// consistently across CAD builders, validation, STEP assembly, and tolerance CSVs, honoring
+    /// `EngineeringMode::CotsSnapped` vs `CustomUnconstrained`.
+    pub fn resolved_cycloidal_fit(
+        &self,
+        c: &CycloidalGearboxParams,
+        cots: &super::cots::ResolvedCotsBom,
+    ) -> (f32, f32, f32) {
+        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
+            (
+                cots.planet_or_cam_bearing.od_mm,
+                cots.planet_or_cam_bearing.bore_mm,
+                cots.planet_or_output_pin.diameter_mm,
+            )
+        } else {
+            let cam_od = c.cam_bearing_od_mm.max(6.0);
+            let cam_bore = cots
+                .planet_or_cam_bearing
+                .bore_mm
+                .min((cam_od - 2.4).max(c.input_bore_mm + 2.0))
+                .max(c.input_bore_mm + 1.8);
+            (cam_od, cam_bore, c.output_pin_dia_mm.max(1.5))
+        }
+    }
+
     /// Synchronize derived parameters such as ring teeth or cycloidal ring pins.
     pub fn sync_derived(&mut self) {
         self.gearbox.sync_derived();
@@ -1123,7 +1321,9 @@ impl ActuatorDesign {
         if self.housing.endbell_od_mm <= 0.5 {
             std_od
         } else {
-            self.housing.endbell_od_mm.clamp(housing_od_mm * 0.85, 210.0)
+            self.housing
+                .endbell_od_mm
+                .clamp(housing_od_mm * 0.85, 210.0)
         }
     }
 
@@ -1171,6 +1371,7 @@ impl ActuatorDesign {
                 self.carrier_material = MaterialPreset::Aluminum7075;
                 self.gearbox.set_backlash_mm(0.08);
                 self.apply_fabrication_process(FabricationProcess::SlsMjfNylon);
+                self.manufacturing.part_processes = Some(PartProcessMatrix::hybrid_carbon_nylon());
             }
             BuildStyle::PrintedPetg => {
                 self.gear_material = MaterialPreset::Petg;
@@ -1227,65 +1428,6 @@ impl ActuatorDesign {
         }
     }
 
-    /// Snap fastener nominal sizes, planet/cam bearings, and frameless stator kit (if active)
-    /// to stocked ISO/DIN catalog values.
-    pub fn snap_to_cots(&mut self) {
-        let max_bolt_for_wall = if self.housing.wall_thickness_mm < 3.6 || self.housing.flange_thickness_mm < 3.4 {
-            2.5
-        } else if self.housing.wall_thickness_mm < 5.0 || self.housing.flange_thickness_mm < 4.5 {
-            3.0
-        } else if self.housing.wall_thickness_mm < 6.4 {
-            4.0
-        } else {
-            5.0
-        };
-        let target_mnt = self.housing.mounting_bolt_dia_mm.min(max_bolt_for_wall);
-        let target_out = self.housing.output_bolt_dia_mm.min(max_bolt_for_wall.max(3.0));
-        self.housing.mounting_bolt_dia_mm = super::cots::nearest_din912(target_mnt).nominal_d_mm;
-        self.housing.output_bolt_dia_mm = super::cots::nearest_din912(target_out).nominal_d_mm;
-
-        match &mut self.gearbox {
-            GearboxSpec::Planetary(g) => {
-                let p_brg = super::cots::nearest_planet_or_cam_bearing(g.planet_bore_mm, g.face_width_mm);
-                let p_root = g.planet_root_dia_mm();
-                if p_brg.od_mm <= p_root - 2.4 {
-                    g.planet_bore_mm = p_brg.od_mm;
-                    if matches!(p_brg.series, super::cots::BearingSeries::NeedleCupHk) {
-                        g.face_width_mm = g.face_width_mm.max(p_brg.width_mm);
-                    }
-                }
-                let s_root = g.sun_root_dia_mm();
-                let max_sun = (s_root - 2.0).max(3.0);
-                let target_sun = g.sun_bore_mm.min(max_sun);
-                g.sun_bore_mm = [10.0_f32, 8.0, 6.0, 5.0, 4.0, 3.0]
-                    .into_iter()
-                    .find(|&std_d| std_d <= max_sun + 1e-4 && std_d <= target_sun + 0.4)
-                    .unwrap_or(3.0)
-                    .min(max_sun);
-            }
-            GearboxSpec::Cycloidal(c) => {
-                let cam_brg =
-                    super::cots::nearest_planet_or_cam_bearing(c.cam_bearing_od_mm, c.disc_thickness_mm);
-                c.cam_bearing_od_mm = cam_brg.od_mm;
-                let pin_spec = super::cots::nearest_din6325_pin(c.output_pin_dia_mm);
-                c.output_pin_dia_mm = pin_spec.diameter_mm;
-                let roller_pin_spec = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0);
-                c.roller_radius_mm = roller_pin_spec.diameter_mm * 0.5;
-                let max_in = (cam_brg.bore_mm - 2.4).min(c.cam_bearing_od_mm - 3.4).max(3.0);
-                c.input_bore_mm = [8.0_f32, 6.0, 5.0, 4.0, 3.0]
-                    .into_iter()
-                    .find(|&std_d| std_d <= max_in + 1e-4 && std_d <= c.input_bore_mm + 0.4)
-                    .unwrap_or(3.0)
-                    .min(max_in);
-            }
-        }
-
-        if let MotorSourceMode::FramelessCotsKit { .. } = &self.manufacturing.motor_source {
-            let sku = super::cots::nearest_frameless_kit(self.motor.stator_od_mm).sku;
-            self.apply_frameless_kit(sku);
-        }
-    }
-
     /// Switch the gearbox class (`Planetary` <-> `Cycloidal`) while keeping envelope & ratio coherent.
     pub fn set_gearbox_kind(&mut self, kind: GearboxKind) {
         if self.gearbox.kind() == kind {
@@ -1325,540 +1467,15 @@ impl ActuatorDesign {
         }
         if matches!(
             kind,
-            StatorKind::SlottedConcentrated | StatorKind::DistributedWound | StatorKind::ToroidalWound
+            StatorKind::SlottedConcentrated
+                | StatorKind::DistributedWound
+                | StatorKind::ToroidalWound
         ) && !self.motor.slot_count.is_multiple_of(3)
         {
             self.motor.slot_count = ((self.motor.slot_count / 3).max(4)) * 3;
         }
         self.motor.stator_topology = StatorTopology::default_for_kind(kind, &self.motor);
     }
-
-    /// Dynamically scale the entire actuator proportionally to achieve `target_od_mm`
-    /// while maintaining valid geometry and realistic motor scaling for either gearbox type.
-    pub fn scale_to_outer_diameter(&mut self, target_od_mm: f32) {
-        let current_od = super::validate::validate_design(self)
-            .dims
-            .housing_od_mm
-            .max(20.0);
-        let s = (target_od_mm / current_od).clamp(0.45, 2.2);
-        if (s - 1.0).abs() < 1e-4 {
-            return;
-        }
-
-        match &mut self.gearbox {
-            GearboxSpec::Planetary(g) => {
-                g.module_mm = (g.module_mm * s).clamp(0.4, 2.2);
-                g.face_width_mm = (g.face_width_mm * s).clamp(4.0, 32.0);
-                g.sun_bore_mm = (g.sun_bore_mm * s).clamp(3.0, 18.0);
-                g.planet_bore_mm = (g.planet_bore_mm * s).clamp(6.0, 36.0);
-            }
-            GearboxSpec::Cycloidal(c) => {
-                c.pin_circle_radius_mm = (c.pin_circle_radius_mm * s).clamp(18.0, 75.0);
-                c.roller_radius_mm = (c.roller_radius_mm * s).clamp(0.9, 4.5);
-                c.eccentricity_mm = (c.eccentricity_mm * s).clamp(0.45, 3.5);
-                c.disc_thickness_mm = (c.disc_thickness_mm * s).clamp(2.8, 14.0);
-                c.input_bore_mm = (c.input_bore_mm * s).clamp(3.0, 16.0);
-                c.cam_bearing_od_mm = (c.cam_bearing_od_mm * s).clamp(10.0, 36.0);
-                c.output_pin_circle_mm = (c.output_pin_circle_mm * s).clamp(18.0, 90.0);
-                c.output_pin_dia_mm = (c.output_pin_dia_mm * s).clamp(2.6, 10.0);
-            }
-        }
-
-        self.motor.stator_od_mm = (self.motor.stator_od_mm * s).clamp(32.0, 125.0);
-        self.motor.stator_id_mm =
-            (self.motor.stator_id_mm * s).clamp(16.0, self.motor.stator_od_mm - 8.0);
-        self.motor.stator_height_mm = (self.motor.stator_height_mm * s).clamp(6.0, 35.0);
-        match &mut self.motor.stator_topology {
-            StatorTopology::SlottedConcentrated { .. } => {}
-            StatorTopology::DistributedWound {
-                end_turn_overhang_mm,
-                ..
-            } => {
-                *end_turn_overhang_mm = (*end_turn_overhang_mm * s).clamp(2.2, 8.5);
-            }
-            StatorTopology::ToroidalWound {
-                yoke_thickness_mm,
-                radial_build_mm,
-            } => {
-                *yoke_thickness_mm = (*yoke_thickness_mm * s).clamp(2.8, 12.0);
-                *radial_build_mm = (*radial_build_mm * s).clamp(1.2, 4.5);
-            }
-            StatorTopology::Slotless {
-                winding_thickness_mm,
-                end_turn_overhang_mm,
-            } => {
-                *winding_thickness_mm = (*winding_thickness_mm * s).clamp(1.4, 5.5);
-                *end_turn_overhang_mm = (*end_turn_overhang_mm * s).clamp(1.8, 7.5);
-            }
-        }
-
-        self.motor.cont_current_a = (self.motor.cont_current_a * s.powf(1.3)).clamp(5.0, 60.0);
-        self.motor.peak_current_a = (self.motor.peak_current_a * s.powf(1.3)).clamp(10.0, 120.0);
-        self.motor.kv_rpm_per_v = (self.motor.kv_rpm_per_v / s.powf(0.8)).clamp(35.0, 280.0);
-        self.motor.phase_resistance_ohm =
-            (self.motor.phase_resistance_ohm / s.powf(1.1)).clamp(0.025, 0.45);
-        self.motor.thermal_resistance_c_per_w =
-            (self.motor.thermal_resistance_c_per_w / s.powf(1.2)).clamp(0.5, 4.5);
-        self.motor.thermal_capacitance_j_per_c =
-            (self.motor.thermal_capacitance_j_per_c * s.powf(2.2)).clamp(12.0, 160.0);
-
-        self.housing.wall_thickness_mm = (self.housing.wall_thickness_mm * s).clamp(3.0, 10.0);
-        self.housing.flange_thickness_mm = (self.housing.flange_thickness_mm * s).clamp(3.0, 10.0);
-        self.housing.output_bolt_circle_mm =
-            (self.housing.output_bolt_circle_mm * s).clamp(20.0, 90.0);
-        if self.housing.endbell_od_mm > 0.5 {
-            self.housing.endbell_od_mm = (self.housing.endbell_od_mm * s).clamp(48.0, 196.0);
-        }
-        self.clamp_bores_for_gearbox();
-        if let GearboxSpec::Cycloidal(ref c) = self.gearbox {
-            self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
-        }
-        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
-            self.snap_to_cots();
-        }
-    }
-
-    /// Switch to a clean, guaranteed-valid reduction step for the active gearbox class.
-    pub fn set_gear_ratio_step(&mut self, target_ratio: u32) {
-        match &mut self.gearbox {
-            GearboxSpec::Planetary(g) => {
-                let prev_ring_pd = g.module_mm * g.ring_teeth.max(1) as f32;
-                let (zs, zp, zr, np) = planetary_ratio_tuple(target_ratio);
-                g.sun_teeth = zs;
-                g.planet_teeth = zp;
-                g.ring_teeth = zr;
-                g.num_planets = np;
-                g.auto_sync_ring_teeth = true;
-                g.module_mm = (prev_ring_pd / zr as f32).clamp(0.45, 2.0);
-            }
-            GearboxSpec::Cycloidal(c) => {
-                let lobes = target_ratio.clamp(7, 35);
-                c.num_lobes = lobes;
-                c.pin_count = lobes + 1;
-                c.auto_sync_pins = true;
-                let max_e = (0.58 * c.pin_circle_radius_mm) / c.pin_count as f32;
-                c.eccentricity_mm = c.eccentricity_mm.min(max_e).clamp(0.45, 2.5);
-                let max_chord = 2.0
-                    * c.pin_circle_radius_mm
-                    * (std::f32::consts::PI / c.pin_count as f32).sin();
-                c.roller_radius_mm = c.roller_radius_mm.min(max_chord * 0.36).clamp(0.9, 3.5);
-            }
-        }
-        self.clamp_bores_for_gearbox();
-        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
-            self.snap_to_cots();
-        }
-    }
-
-    fn clamp_bores_for_gearbox(&mut self) {
-        match &mut self.gearbox {
-            GearboxSpec::Planetary(g) => {
-                let sun_root = g.sun_root_dia_mm();
-                let planet_root = g.planet_root_dia_mm();
-                g.sun_bore_mm = g.sun_bore_mm.min((sun_root - 2.0).max(3.0)).max(3.0);
-                g.planet_bore_mm = g.planet_bore_mm.min((planet_root - 3.0).max(5.0)).max(5.0);
-            }
-            GearboxSpec::Cycloidal(c) => {
-                c.input_bore_mm = c
-                    .input_bore_mm
-                    .min((c.cam_bearing_od_mm - 3.5).max(3.0))
-                    .max(3.0);
-                let lo = (0.5 * c.cam_bearing_od_mm + c.eccentricity_mm + 3.8) * 2.0;
-                let hi = (c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 4.2) * 2.0;
-                let mid = 0.5 * (lo + hi);
-                if lo <= hi {
-                    c.output_pin_circle_mm = c.output_pin_circle_mm.clamp(lo, hi);
-                } else {
-                    c.output_pin_circle_mm = mid.max(c.cam_bearing_od_mm + 6.0);
-                }
-                self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
-            }
-        }
-    }
-
-    /// Adjust active gearbox/stator geometry and coupled clearances to the nearest
-    /// constraint-clean configuration (`validate_design().is_clean()`).
-    pub fn snap_gearbox_to_valid(&mut self) {
-        if !self.manufacturing.fabrication_process.is_printed() {
-            self.manufacturing.split_ring_housing = true;
-        }
-        if self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
-            self.snap_to_cots();
-        }
-        if super::validate::validate_design(self).is_clean() {
-            return;
-        }
-
-        // First sanitize motor stator envelope so no stator error leaks into gearbox tuning
-        if self.motor.stator_id_mm >= self.motor.stator_od_mm - 6.0 {
-            self.motor.stator_id_mm = (self.motor.stator_od_mm - 8.0).max(8.0);
-        }
-        if matches!(
-            self.motor.stator_topology.kind(),
-            StatorKind::SlottedConcentrated | StatorKind::DistributedWound | StatorKind::ToroidalWound
-        ) && !self.motor.slot_count.is_multiple_of(3)
-        {
-            self.motor.slot_count = ((self.motor.slot_count / 3).max(4)) * 3;
-        }
-        if let StatorTopology::ToroidalWound {
-            radial_build_mm, ..
-        } = &self.motor.stator_topology
-        {
-            let min_rotor_brg_od = 13.0_f32;
-            let min_id = (self.gearbox.input_bore_mm() + 5.5 + 2.0 * radial_build_mm)
-                .max(min_rotor_brg_od + 2.0 + 2.0 * radial_build_mm);
-            if self.motor.stator_id_mm < min_id && min_id < self.motor.stator_od_mm - 7.0 {
-                self.motor.stator_id_mm = min_id;
-            }
-        }
-        let radial_span = 0.5 * (self.motor.stator_od_mm - self.motor.stator_id_mm).max(6.0);
-        match &mut self.motor.stator_topology {
-            StatorTopology::DistributedWound {
-                coil_pitch_slots, ..
-            } => {
-                let max_pitch = (self.motor.slot_count / 2).max(2);
-                *coil_pitch_slots = (*coil_pitch_slots).clamp(2, max_pitch);
-            }
-            StatorTopology::ToroidalWound {
-                yoke_thickness_mm,
-                radial_build_mm,
-            } => {
-                *radial_build_mm = (*radial_build_mm).min(radial_span * 0.25).clamp(1.2, 4.0);
-                let avail_yoke = (radial_span - 2.0 * *radial_build_mm - 0.5).max(2.0);
-                *yoke_thickness_mm = (*yoke_thickness_mm).min(avail_yoke).max(2.0);
-            }
-            StatorTopology::Slotless {
-                winding_thickness_mm,
-                ..
-            } => {
-                *winding_thickness_mm =
-                    (*winding_thickness_mm).min(radial_span * 0.45).clamp(1.4, 5.0);
-            }
-            StatorTopology::SlottedConcentrated { .. } => {}
-        }
-
-        if let GearboxSpec::Planetary(ref mut g) = self.gearbox {
-            let pm = self.manufacturing.effective_part_processes();
-            if g.helix_angle_deg.abs() > 0.1
-                && (matches!(pm.sun_or_cam, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet)
-                    || matches!(pm.planet_or_disc, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet)
-                    || matches!(pm.ring_insert, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet))
-            {
-                g.helix_angle_deg = 0.0;
-            }
-        }
-        // Sanitize incompatible 2D processes on 3D multi-stepped housings and thick gears
-        {
-            let is_printed = self.manufacturing.fabrication_process.is_printed();
-            let pm = self.manufacturing.part_processes_mut();
-            let fix_housing_method = |m: &mut PartFabMethod| {
-                if matches!(m, PartFabMethod::StampedOrLaserSheet | PartFabMethod::WireEdm) {
-                    *m = if is_printed {
-                        PartFabMethod::Print3D
-                    } else {
-                        PartFabMethod::CncMillTurn
-                    };
-                }
-            };
-            fix_housing_method(&mut pm.ring_housing);
-            fix_housing_method(&mut pm.rotor_bell);
-            fix_housing_method(&mut pm.rear_endbell);
-            fix_housing_method(&mut pm.planet_carrier);
-            let plate_thick = match &self.gearbox {
-                GearboxSpec::Planetary(g) => g.face_width_mm,
-                GearboxSpec::Cycloidal(c) => c.disc_thickness_mm,
-            };
-            if self.gearbox.face_width_total_mm() > 6.5 && pm.ring_insert == PartFabMethod::StampedOrLaserSheet {
-                pm.ring_insert = PartFabMethod::WireEdm;
-            }
-            if plate_thick > 6.5 && pm.planet_or_disc == PartFabMethod::StampedOrLaserSheet {
-                pm.planet_or_disc = PartFabMethod::WireEdm;
-            }
-        }
-
-        // Adjust motor magnet block pitch, back-iron, balanced 3-phase slots/poles, and stator bore
-        if !self.manufacturing.motor_source.is_frameless_kit() {
-            if self.manufacturing.rotor_back_iron_thickness_mm < 1.6 {
-                self.manufacturing.rotor_back_iron_thickness_mm = 2.0;
-            }
-            if !is_balanced_3phase(self.motor.slot_count, self.motor.pole_pairs) {
-                let fallback_pp = (4..=24)
-                    .rev()
-                    .find(|&pp| is_balanced_3phase(self.motor.slot_count, pp))
-                    .unwrap_or(14);
-                self.motor.pole_pairs = fallback_pp;
-            }
-            if self.manufacturing.use_standard_block_magnets {
-                let mut fitted_pp = None;
-                for cand_pp in (5..=self.motor.pole_pairs).rev() {
-                    if !is_balanced_3phase(self.motor.slot_count, cand_pp) {
-                        continue;
-                    }
-                    let pitch = std::f32::consts::TAU
-                        * (0.5 * self.motor.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM)
-                        / (2 * cand_pp) as f32;
-                    let blk = super::cots::nearest_n52sh_block_magnet(
-                        self.motor.stator_height_mm,
-                        pitch,
-                        2.0,
-                    );
-                    if blk.width_mm <= pitch * 0.92 {
-                        fitted_pp = Some(cand_pp);
-                        break;
-                    }
-                }
-                if let Some(pp) = fitted_pp {
-                    self.motor.pole_pairs = pp;
-                } else {
-                    self.manufacturing.use_standard_block_magnets = false;
-                }
-            }
-        }
-
-        match self.gearbox.kind() {
-            GearboxKind::Planetary => self.snap_planetary_to_valid(),
-            GearboxKind::Cycloidal => self.snap_cycloidal_to_valid(),
-        }
-
-        // Clamp configurable endbell OD and resolve any remaining stator/bearing/copper warnings
-        let prelim = super::validate::validate_design(self);
-        if self.housing.endbell_od_mm > 0.5 {
-            let (lo, hi) = self.endbell_od_bounds(prelim.dims.housing_od_mm, &prelim.cots);
-            self.housing.endbell_od_mm = self.housing.endbell_od_mm.clamp(lo, hi);
-        }
-        if prelim.cots.rotor_bearing.od_mm > self.motor.effective_inner_bore_mm() - 1.2 {
-            let need_id = (prelim.cots.rotor_bearing.od_mm + 2.2)
-                .min(self.motor.stator_od_mm - 7.0)
-                .max(self.motor.stator_id_mm);
-            self.motor.stator_id_mm = need_id;
-        }
-        // Relief tooth/yoke flux saturation on custom lamination DXF if still above 1.85 T
-        for _ in 0..4 {
-            let r = super::validate::validate_design(self);
-            if r.tooth_saturation_ok || self.manufacturing.motor_source.is_frameless_kit() {
-                break;
-            }
-            if r.emag.stator_yoke_flux_b_t > 1.85 && self.motor.stator_id_mm > 16.0 {
-                self.motor.stator_id_mm = (self.motor.stator_id_mm - 2.0).max(16.0);
-            } else if r.emag.tooth_flux_b_t > 1.85 && self.motor.slot_count >= 18 {
-                self.motor.slot_count = (self.motor.slot_count - 6).max(12);
-                if !is_balanced_3phase(self.motor.slot_count, self.motor.pole_pairs)
-                    && let Some(pp) = (5..=24).rev().find(|&pp| is_balanced_3phase(self.motor.slot_count, pp))
-                {
-                    self.motor.pole_pairs = pp;
-                }
-            } else {
-                break;
-            }
-        }
-        if self.motor.auto_sync_emag {
-            self.sync_emag_parameters();
-        }
-    }
-
-    fn snap_planetary_to_valid(&mut self) {
-        let GearboxSpec::Planetary(orig_g) = self.gearbox.clone() else {
-            return;
-        };
-
-        let np = orig_g.num_planets.clamp(2, 6);
-        let curr_zs = orig_g.sun_teeth.clamp(8, 36) as i32;
-        let curr_zp = orig_g.planet_teeth.clamp(12, 72) as i32;
-        let orig_mod = orig_g.module_mm.clamp(0.4, 2.0);
-        let orig_xs = orig_g.profile_shift_sun;
-        let alpha_sin = orig_g.pressure_angle_deg.to_radians().sin().max(0.1);
-        let min_no_undercut = 2.0 / (alpha_sin * alpha_sin);
-        let rotor_bell_od = self.motor.stator_od_mm + 10.0;
-
-        let mut best_clean: Option<(f32, ActuatorDesign)> = None;
-        let mut best_no_err: Option<(f32, ActuatorDesign)> = None;
-
-        let zs_lo = (curr_zs - 14).max(10);
-        let zs_hi = (curr_zs + 14).min(36);
-        let zp_lo = (curr_zp - 20).max(14);
-        let zp_hi = (curr_zp + 20).min(72);
-
-        for zs in zs_lo..=zs_hi {
-            for zp in zp_lo..=zp_hi {
-                let zr = zs + 2 * zp;
-                if !((zs + zr) as u32).is_multiple_of(np) {
-                    continue;
-                }
-
-                let mut cand = self.clone();
-                if let GearboxSpec::Planetary(ref mut g) = cand.gearbox {
-                    g.sun_teeth = zs as u32;
-                    g.planet_teeth = zp as u32;
-                    g.ring_teeth = zr as u32;
-                    g.num_planets = np;
-
-                    let ring_denom = zr as f32 + 2.0 * (1.25 + g.ring_profile_shift());
-                    if ring_denom > 1.0 {
-                        let min_mod_for_bell = (rotor_bell_od + 2.0) / ring_denom;
-                        g.module_mm = orig_mod.max(min_mod_for_bell).clamp(0.45, 2.0);
-                    }
-
-                    let sun_eff = zs as f32 + 2.0 * orig_xs / (alpha_sin * alpha_sin);
-                    if sun_eff < min_no_undercut - 0.5 {
-                        let needed_xs = ((min_no_undercut - zs as f32) * 0.5 * alpha_sin * alpha_sin)
-                            .clamp(0.25, 0.50);
-                        g.profile_shift_sun = orig_xs.max(needed_xs);
-                    }
-                }
-
-                cand.clamp_bores_for_gearbox();
-                if cand.manufacturing.engineering_mode == EngineeringMode::CotsSnapped {
-                    cand.snap_to_cots();
-                    cand.clamp_bores_for_gearbox();
-                }
-                if let GearboxSpec::Planetary(ref g) = cand.gearbox {
-                    let orbit_r = g.carrier_orbit_radius_mm();
-                    let max_bcd = 2.0 * (orbit_r + g.planet_bore_mm * 0.35);
-                    if cand.housing.output_bolt_circle_mm > max_bcd {
-                        cand.housing.output_bolt_circle_mm = max_bcd.max(20.0);
-                    }
-                }
-
-                let rep = super::validate::validate_design(&cand);
-                if rep.has_errors() {
-                    continue;
-                }
-
-                let (c_mod, c_xs) = match &cand.gearbox {
-                    GearboxSpec::Planetary(g) => (g.module_mm, g.profile_shift_sun),
-                    GearboxSpec::Cycloidal(_) => (orig_mod, orig_xs),
-                };
-                let cost = ((zs - curr_zs).abs() * 2 + (zp - curr_zp).abs()) as f32
-                    + (c_mod - orig_mod).abs() * 12.0
-                    + (c_xs - orig_xs).abs() * 4.0;
-
-                if rep.is_clean() {
-                    if best_clean.as_ref().is_none_or(|(c, _)| cost < *c) {
-                        best_clean = Some((cost, cand));
-                    }
-                } else if best_no_err.as_ref().is_none_or(|(c, _)| cost < *c) {
-                    best_no_err = Some((cost, cand));
-                }
-            }
-        }
-
-        if let Some((_, fixed)) = best_clean.or(best_no_err) {
-            *self = fixed;
-        } else {
-            let ratio = self.gearbox.gear_ratio().round().clamp(5.0, 10.0) as u32;
-            self.set_gear_ratio_step(ratio);
-        }
-    }
-
-    fn snap_cycloidal_to_valid(&mut self) {
-        let rotor_bell_od = self.motor.stator_od_mm + 10.0;
-        let is_cots = self.manufacturing.engineering_mode == EngineeringMode::CotsSnapped;
-        if let GearboxSpec::Cycloidal(ref mut c) = self.gearbox {
-            c.num_lobes = c.num_lobes.clamp(6, 40);
-            c.pin_count = c.num_lobes + 1;
-            c.auto_sync_pins = true;
-            c.disc_count = 2; // Resolve single-disc imbalance warnings
-            c.output_pin_count = c.output_pin_count.clamp(4, 10);
-
-            if is_cots {
-                let cam_brg = super::cots::nearest_planet_or_cam_bearing(
-                    c.cam_bearing_od_mm,
-                    c.disc_thickness_mm,
-                );
-                c.cam_bearing_od_mm = cam_brg.od_mm;
-                c.roller_radius_mm = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0).diameter_mm * 0.5;
-                c.output_pin_dia_mm = super::cots::nearest_din6325_pin(c.output_pin_dia_mm).diameter_mm;
-                let max_in = (cam_brg.bore_mm - 2.4).min(c.cam_bearing_od_mm - 3.4).max(3.0);
-                c.input_bore_mm = c.input_bore_mm.min(max_in).max(3.0);
-            } else {
-                c.cam_bearing_od_mm = c.cam_bearing_od_mm.max(c.input_bore_mm + 3.6);
-            }
-
-            let min_pin_r_bell = 0.5 * (rotor_bell_od + 3.0) - 4.0;
-            let min_pin_r_webs = 0.5 * c.cam_bearing_od_mm
-                + 2.0 * c.eccentricity_mm.clamp(0.45, 2.0)
-                + c.output_pin_dia_mm
-                + c.roller_radius_mm
-                + 6.2;
-            c.pin_circle_radius_mm = c
-                .pin_circle_radius_mm
-                .max(min_pin_r_bell)
-                .max(min_pin_r_webs)
-                .max(24.0);
-
-            // Safe eccentricity avoiding high pressure angle, cusps, and roller curvature undercutting
-            let max_e = (0.58 * c.pin_circle_radius_mm) / c.pin_count as f32;
-            c.eccentricity_mm = c.eccentricity_mm.min(max_e).clamp(0.45, 2.2);
-            for _ in 0..4 {
-                if c.min_profile_curvature_radius_mm() >= 1.35 || c.eccentricity_mm <= 0.35 {
-                    break;
-                }
-                c.eccentricity_mm = (c.eccentricity_mm * 0.78).max(0.35);
-            }
-
-            let max_chord = 2.0
-                * c.pin_circle_radius_mm
-                * (std::f32::consts::PI / c.pin_count as f32).sin();
-            let rho_lim = c.min_profile_curvature_radius_mm() * 0.82;
-            let rr_hi = (max_chord * 0.34).min(rho_lim).clamp(0.8, 3.5);
-            c.roller_radius_mm = c.roller_radius_mm.min(rr_hi).max(0.8);
-            if is_cots {
-                let mut roller_pin = super::cots::nearest_din6325_pin(c.roller_radius_mm * 2.0);
-                if roller_pin.diameter_mm * 0.5 > rr_hi
-                    && let Some(smaller) = super::cots::DIN_6325_PINS
-                        .iter()
-                        .rfind(|p| p.diameter_mm * 0.5 <= rr_hi + 1e-3)
-                {
-                    roller_pin = smaller;
-                }
-                c.roller_radius_mm = roller_pin.diameter_mm * 0.5;
-            }
-
-            let r_in_lim = 0.5 * c.cam_bearing_od_mm + c.eccentricity_mm + 2.4;
-            let r_out_lim =
-                c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 2.6;
-            let r_mid = (0.5 * (r_in_lim + r_out_lim)).max(r_in_lim + 1.5);
-            let max_out_pin_dia = ((r_out_lim - r_in_lim - 2.0) - 2.0 * c.eccentricity_mm)
-                .min(2.0 * r_mid * (std::f32::consts::PI / c.output_pin_count as f32).sin() * 0.48)
-                .clamp(2.4, 7.0);
-            c.output_pin_dia_mm = c.output_pin_dia_mm.min(max_out_pin_dia).max(2.4);
-            c.output_pin_circle_mm = 2.0 * r_mid;
-            self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
-        }
-        self.clamp_bores_for_gearbox();
-        if is_cots {
-            self.snap_to_cots();
-            if let GearboxSpec::Cycloidal(ref mut c) = self.gearbox {
-                let r_in_lim = 0.5 * c.cam_bearing_od_mm + c.eccentricity_mm + 2.4;
-                let r_out_lim =
-                    c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 2.6;
-                if r_in_lim + c.output_pin_dia_mm + 2.0 > r_out_lim {
-                    c.pin_circle_radius_mm += (r_in_lim + c.output_pin_dia_mm + 2.2) - r_out_lim;
-                }
-                let r_out_new =
-                    c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm - 2.6;
-                c.output_pin_circle_mm = r_in_lim + r_out_new;
-                self.housing.output_bolt_circle_mm = c.output_pin_circle_mm;
-            }
-        }
-    }
-}
-
-fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a.max(1)
-}
-
-fn is_balanced_3phase(slot_count: u32, pole_pairs: u32) -> bool {
-    if slot_count < 3 || pole_pairs == 0 {
-        return false;
-    }
-    let g = gcd_u32(slot_count, pole_pairs);
-    (slot_count / g).is_multiple_of(3)
 }
 
 #[cfg(test)]
@@ -1903,7 +1520,11 @@ mod tests {
         let mut d = DesignPreset::Qdd36R8.build();
         d.set_gearbox_kind(GearboxKind::Cycloidal);
         assert_eq!(d.gearbox.kind(), GearboxKind::Cycloidal);
-        assert!(validate_design(&d).is_clean(), "{:?}", validate_design(&d).issues);
+        assert!(
+            validate_design(&d).is_clean(),
+            "{:?}",
+            validate_design(&d).issues
+        );
 
         for sk in StatorKind::ALL {
             d.set_stator_kind(sk);
@@ -1941,7 +1562,11 @@ mod tests {
         d.set_gear_ratio_step(21);
         d.snap_gearbox_to_valid();
         let rep = validate_design(&d);
-        assert!(rep.is_clean(), "cycloidal+toroidal auto-fix failed: {:?}", rep.issues);
+        assert!(
+            rep.is_clean(),
+            "cycloidal+toroidal auto-fix failed: {:?}",
+            rep.issues
+        );
     }
 
     #[test]

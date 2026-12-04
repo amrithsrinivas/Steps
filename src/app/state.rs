@@ -4,13 +4,13 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 
 use crate::design::{
-    ActuatorDesign, DerivedDimensions, DesignPreset, GearboxSpec, TargetRequirements,
+    ActuatorDesign, ActuatorEnvelope, DerivedDimensions, DesignPreset, TargetRequirements,
     ValidationReport, validate_design,
 };
 use crate::geometry::PartRole;
 use crate::sim::{
-    AssemblyPose, PerformanceSummary, TestbenchState, analyze_performance,
-    motor_angle_for_output_angle, solve_assembly_kinematics,
+    AssemblyPose, PerformanceSummary, TestbenchState, analyze_performance_with_report,
+    sample_reset_pose, solve_assembly_kinematics,
 };
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1480.0;
@@ -90,46 +90,16 @@ impl ResetTransition {
 
     pub fn sample_pose(&self, design: &ActuatorDesign) -> AssemblyPose {
         let remain = 1.0 - self.ease();
-        if self.exact_kinematic {
-            let out_ang = self.start_output_angle_rad * remain;
-            solve_assembly_kinematics(design, motor_angle_for_output_angle(design, out_ang))
-        } else {
-            let mut pose = solve_assembly_kinematics(design, 0.0);
-            let output_angle = self.start_output_wrapped * remain;
-            let input_angle = self.start_input_wrapped * remain;
-            match &design.gearbox {
-                GearboxSpec::Planetary(g) => {
-                    let orbit_r = g.carrier_orbit_radius_mm();
-                    let n_p = g.num_planets.max(1);
-                    for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
-                        let phi_k = std::f32::consts::TAU * (k as f32) / (n_p as f32);
-                        let orbit_angle = output_angle + phi_k;
-                        elem.orbit_angle_rad = orbit_angle;
-                        elem.x_mm = orbit_r * orbit_angle.cos();
-                        elem.y_mm = orbit_r * orbit_angle.sin();
-                        if let Some(&delta) = self.start_element_spin_deltas.get(k) {
-                            elem.world_spin_rad += delta * remain;
-                        }
-                    }
-                }
-                GearboxSpec::Cycloidal(c) => {
-                    let e = c.eccentricity_mm;
-                    for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
-                        let ecc_ang = input_angle + (k as f32) * std::f32::consts::PI;
-                        elem.orbit_angle_rad = ecc_ang;
-                        elem.x_mm = e * ecc_ang.cos();
-                        elem.y_mm = e * ecc_ang.sin();
-                        if let Some(&delta) = self.start_element_spin_deltas.get(k) {
-                            elem.world_spin_rad += delta * remain;
-                        }
-                    }
-                }
-            }
-            pose.input_angle_rad = input_angle;
-            pose.output_angle_rad = output_angle;
-            pose.rotor_angle_rad = self.start_rotor_wrapped * remain;
-            pose
-        }
+        sample_reset_pose(
+            design,
+            remain,
+            self.exact_kinematic,
+            self.start_output_angle_rad,
+            self.start_input_wrapped,
+            self.start_output_wrapped,
+            self.start_rotor_wrapped,
+            &self.start_element_spin_deltas,
+        )
     }
 }
 
@@ -151,7 +121,14 @@ pub struct StudioState {
     pub xray_housing: bool,
     pub show_grid: bool,
     pub hidden_parts: HashSet<PartRole>,
+    /// True when visual material/X-ray state changed (swaps StandardMaterials in place; zero mesh rebuild).
+    pub material_dirty: bool,
+    /// True when geometric parameters changed and 3D meshes need rebuilding.
     pub mesh_dirty: bool,
+    /// True after a reduced-tessellation interactive drag build until the full-detail refinement completes.
+    pub pending_mesh_refinement: bool,
+    /// True while user is actively dragging a geometric slider (uses lighter interactive helical tessellation & coalescing).
+    pub interactive_drag: bool,
     pub design_rev: u64,
     pub mesh_rev: u64,
     pub loading_frames: u8,
@@ -166,7 +143,17 @@ pub struct StudioState {
     pub visual_magnet_angle: f32,
     pub synth_req: TargetRequirements,
     pub synth_open: bool,
+    /// Raw raycast hit written by `viewport::picking`; formatted into `HoveredPartInfo` by `ui::stage_hud`.
+    pub hovered_hit: Option<HoveredPartHit>,
     pub hovered_part: Option<HoveredPartInfo>,
+}
+
+/// Lightweight raycast hit identity passed from `viewport::picking` to `ui::stage_hud`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoveredPartHit {
+    pub role: PartRole,
+    pub planet_index: Option<u32>,
+    pub winding_phase: Option<u8>,
 }
 
 /// Active hovered part metadata displayed in the top-right 3D stage HUD card.
@@ -185,7 +172,8 @@ impl Default for StudioState {
         let design = DesignPreset::Qdd36R8.build();
         let validation = validate_design(&design);
         let testbench = TestbenchState::default();
-        let performance = analyze_performance(&design, testbench.ambient_temp_c);
+        let performance =
+            analyze_performance_with_report(&design, &validation, testbench.ambient_temp_c);
         Self {
             design,
             active_preset: Some(DesignPreset::Qdd36R8),
@@ -198,7 +186,10 @@ impl Default for StudioState {
             xray_housing: false,
             show_grid: true,
             hidden_parts: HashSet::new(),
+            material_dirty: false,
             mesh_dirty: true,
+            pending_mesh_refinement: false,
+            interactive_drag: false,
             design_rev: 1,
             mesh_rev: 0,
             loading_frames: 2,
@@ -213,6 +204,7 @@ impl Default for StudioState {
             visual_magnet_angle: 0.0,
             synth_req: TargetRequirements::default(),
             synth_open: false,
+            hovered_hit: None,
             hovered_part: None,
         }
     }
@@ -223,7 +215,11 @@ impl StudioState {
         self.design.sync_derived();
         self.design.sync_emag_parameters();
         self.validation = validate_design(&self.design);
-        self.performance = analyze_performance(&self.design, self.testbench.ambient_temp_c);
+        self.performance = analyze_performance_with_report(
+            &self.design,
+            &self.validation,
+            self.testbench.ambient_temp_c,
+        );
         self.design_rev = self.design_rev.wrapping_add(1);
     }
 
@@ -331,7 +327,11 @@ impl StudioState {
     }
 
     pub fn assembly_bounds(&self) -> AssemblyBoundsM {
-        compute_assembly_bounds_from_dims(&self.design, &self.validation.dims, self.explode_factor)
+        compute_assembly_bounds_from_envelope(
+            &self.validation.envelope,
+            &self.validation.dims,
+            self.explode_factor,
+        )
     }
 
     pub fn part_mass_g(&self, role: PartRole) -> f32 {
@@ -364,23 +364,16 @@ pub struct AssemblyBoundsM {
     pub housing_radius_m: f32,
 }
 
-pub fn compute_assembly_bounds_from_dims(
-    design: &ActuatorDesign,
+pub fn compute_assembly_bounds_from_envelope(
+    env: &ActuatorEnvelope,
     dims: &DerivedDimensions,
     explode_factor: f32,
 ) -> AssemblyBoundsM {
-    let m = &design.motor;
-    let h = &design.housing;
+    let z_top = env.z_out_brg_top.max(env.z_carrier_top) + 5.5;
+    let z_bot = env.z_endbell_bot - 2.5;
 
-    let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
-    let z_gear_top = design.gearbox.face_width_total_mm();
-    let z_carrier_top = z_gear_top + h.axial_clearance_mm + h.flange_thickness_mm + 5.5;
-    let z_motor_bot = -h.axial_clearance_mm - m.rotor_bell_height_mm();
-    let z_endbell_bot =
-        z_motor_bot - h.axial_clearance_mm - 1.6 - driver_bay_mm - h.flange_thickness_mm - 2.5;
-
-    let max_y_m = (z_carrier_top + explode_factor * PartRole::Fasteners.explode_z_mm()) * 0.001;
-    let min_y_m = (z_endbell_bot + explode_factor * PartRole::RearEndbell.explode_z_mm()) * 0.001;
+    let max_y_m = (z_top + explode_factor * PartRole::Fasteners.explode_z_mm()) * 0.001;
+    let min_y_m = (z_bot + explode_factor * PartRole::RearEndbell.explode_z_mm()) * 0.001;
     let center_y_m = 0.5 * (max_y_m + min_y_m);
 
     let r_rad_m = (0.5 * dims.housing_od_mm + 2.5) * 0.001;
@@ -395,11 +388,6 @@ pub fn compute_assembly_bounds_from_dims(
         grid_half_extent_m,
         housing_radius_m: r_rad_m,
     }
-}
-
-pub fn compute_assembly_bounds_m(design: &ActuatorDesign, explode_factor: f32) -> AssemblyBoundsM {
-    let report = validate_design(design);
-    compute_assembly_bounds_from_dims(design, &report.dims, explode_factor)
 }
 
 #[derive(Component)]
@@ -489,13 +477,20 @@ impl CameraRig {
 #[derive(Component)]
 pub struct PartInstance {
     pub role: PartRole,
-    /// Host part whose explode offset & rotation this instance follows (e.g. top/bottom fasteners).
+    /// Host part whose explode offset & rotation this instance follows (e.g. coupler bolts -> RotorBell).
     pub attach_role: Option<PartRole>,
     pub planet_index: Option<u32>,
     /// 0, 1, 2 for 3-phase copper winding excitation animation.
     pub winding_phase: Option<u8>,
-    /// `(pole_index, total_poles, pole_arc_deg)` for spinning magnet poles through cutaway window.
-    pub magnet_pole: Option<(u32, u32, f32)>,
+    /// Base opaque PBR surface used to toggle X-ray mode in place with zero mesh rebuild.
+    pub base_pbr: crate::geometry::PbrSurface,
+    /// True when this entity's PBR color derives from `design.{gear,housing,carrier}_material`
+    /// (so `MATERIALS` dropdown changes swap materials in place with zero mesh rebuild).
+    pub uses_structural_material: bool,
+    /// Optional translucent alpha when `xray_housing` is enabled (`Some(alpha)` for concentric outer shells).
+    pub xray_alpha: Option<f32>,
+    /// Deterministic depth-bias step (`0..4`) used only while X-ray translucency is active.
+    pub xray_bias_step: i16,
 }
 
 #[derive(Resource)]
@@ -579,5 +574,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn camera_rig_snaps_bounds_and_settles_cleanly() {
+        let studio = StudioState::default();
+        let bounds = studio.assembly_bounds();
+        assert!(bounds.bounding_radius_m > 0.03);
+        assert!(bounds.grid_half_extent_m > bounds.housing_radius_m);
+
+        let mut rig = CameraRig::iso();
+        rig.snap_front(bounds);
+        assert!(rig.is_settling());
+        assert!((rig.goal_yaw - 0.0).abs() < 1e-5);
+        rig.snap_top(bounds);
+        assert!(rig.goal_pitch > 1.4);
+        rig.snap_side(bounds);
+        assert!((rig.goal_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        rig.yaw = rig.goal_yaw;
+        rig.pitch = rig.goal_pitch;
+        rig.distance = rig.goal_distance;
+        rig.target = rig.goal_target;
+        assert!(!rig.is_settling());
+
+        let tf = rig.compute_transform();
+        assert!(tf.translation.is_finite());
+        assert!((tf.translation.distance(rig.target) - rig.distance).abs() < 1e-4);
     }
 }

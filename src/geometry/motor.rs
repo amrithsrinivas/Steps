@@ -9,8 +9,8 @@ use super::brep::{
     RevolvedCadPart, UnifiedRevolvedPart,
 };
 use super::extrude::{
-    circle_contour, extrude_annular_contour, revolve_profile_rz,
-    solid_cylinder, solid_socket_bolt, sweep_closed_coil_loop, sweep_profile_arc_rz,
+    circle_contour, extrude_annular_contour, revolve_profile_rz, solid_cylinder, solid_socket_bolt,
+    sweep_closed_coil_loop, sweep_profile_arc_rz,
 };
 use super::parts::{GeneratedPart, PartRole, SubMesh, rotate_mesh_z};
 use super::tri_mesh::TriMesh;
@@ -192,20 +192,19 @@ pub fn chamfered_magnet_proto(r_in: f32, r_out: f32, z0: f32, z1: f32, arc_deg: 
 }
 
 /// Watertight chamfered rectangular block magnet prototype centered along +X (`r_in .. r_out`).
-fn chamfered_block_magnet_proto(
-    r_in: f32,
-    r_out: f32,
-    width_mm: f32,
-    z0: f32,
-    z1: f32,
-) -> TriMesh {
+fn chamfered_block_magnet_proto(r_in: f32, r_out: f32, width_mm: f32, z0: f32, z1: f32) -> TriMesh {
     let rad_t = (r_out - r_in).max(0.6);
     let ch_r = 0.16_f32.min(rad_t * 0.22);
     let ch_w = 0.16_f32.min(width_mm * 0.15);
     let ch_z = 0.16_f32.min((z1 - z0) * 0.15);
     let hw = 0.5 * width_mm.max(1.2);
     let ring = |ri: f32, ro: f32, y: f32| -> [(f32, f32, f32); 4] {
-        [(ri, y, z0 + ch_z), (ro, y, z0 + ch_z), (ro, y, z1 - ch_z), (ri, y, z1 - ch_z)]
+        [
+            (ri, y, z0 + ch_z),
+            (ro, y, z0 + ch_z),
+            (ro, y, z1 - ch_z),
+            (ri, y, z1 - ch_z),
+        ]
     };
     let s0 = ring(r_in + ch_r, r_out - ch_r, -hw);
     let s1 = ring(r_in, r_out, -hw + ch_w);
@@ -220,7 +219,7 @@ fn chamfered_block_magnet_proto(
     let rm = 0.5 * (r_in + r_out);
     let zm = 0.5 * (z0 + z1);
     positions.push([rm, -hw, zm]); // 16
-    positions.push([rm, hw, zm]);  // 17
+    positions.push([rm, hw, zm]); // 17
 
     let mut indices = Vec::with_capacity(32);
     for seg in 0..3usize {
@@ -244,72 +243,12 @@ fn chamfered_block_magnet_proto(
     TriMesh::new(positions, indices)
 }
 
-/// Continuous annular envelope of the rotating magnet array `(mag_ir, mag_ro, z_mag_bot, z_mag_top)` in mm.
-pub fn magnet_array_envelope_mm(design: &ActuatorDesign) -> (f32, f32, f32, f32) {
-    let m = &design.motor;
-    let h = &design.housing;
-    let z_motor_top = -h.axial_clearance_mm;
-    let z_motor_bot = z_motor_top - m.rotor_bell_height_mm();
-    let bell_or = 0.5 * (m.stator_od_mm + 10.0);
-    let bi_t = design.manufacturing.rotor_back_iron_thickness_mm.clamp(1.5, 3.2);
-    let bell_ir = (bell_or - bi_t).max(0.5 * m.stator_od_mm + 2.1);
-    let mag_ir = (0.5 * m.stator_od_mm + 0.65).max(4.0);
-    let poles = (m.pole_pairs.clamp(6, 24) * 2) as usize;
-    let z_mag_bot = (z_motor_bot + 1.0).min(z_motor_top - 4.0);
-    let z_mag_top = (z_motor_top - 2.65).max(z_mag_bot + 1.8);
-    let mag_ro = if design.manufacturing.use_standard_block_magnets
-        && !design.manufacturing.motor_source.is_frameless_kit()
-    {
-        let pole_pitch_mm = std::f32::consts::TAU * mag_ir / poles as f32;
-        let blk = crate::design::nearest_n52sh_block_magnet(
-            m.stator_height_mm,
-            pole_pitch_mm,
-            (bell_ir - mag_ir).clamp(1.2, 3.2),
-        );
-        (mag_ir + blk.thickness_mm)
-            .min(bell_ir - 0.05)
-            .max(mag_ir + 0.6)
-    } else {
-        (bell_ir - 0.06).max(mag_ir + 0.6)
-    };
-    (mag_ir, mag_ro, z_mag_bot, z_mag_top)
-}
-
-pub fn build_single_magnet_pole(design: &ActuatorDesign) -> (TriMesh, f32) {
-    let m = &design.motor;
-    let (mag_ir, mag_ro, z_mag_bot, z_mag_top) = magnet_array_envelope_mm(design);
-    let poles = (m.pole_pairs.clamp(6, 24) * 2) as usize;
-    let pole_arc_deg = (360.0 / poles as f32) * 0.78;
-    if design.manufacturing.use_standard_block_magnets
-        && !design.manufacturing.motor_source.is_frameless_kit()
-    {
-        let bell_or = 0.5 * (m.stator_od_mm + 10.0);
-        let bi_t = design.manufacturing.rotor_back_iron_thickness_mm.clamp(1.5, 3.2);
-        let bell_ir = (bell_or - bi_t).max(0.5 * m.stator_od_mm + 2.1);
-        let pole_pitch_mm = std::f32::consts::TAU * mag_ir / poles as f32;
-        let blk = crate::design::nearest_n52sh_block_magnet(
-            m.stator_height_mm,
-            pole_pitch_mm,
-            (bell_ir - mag_ir).clamp(1.2, 3.2),
-        );
-        let blk_w = blk.width_mm.min(pole_pitch_mm * 0.88).max(1.8);
-        let proto = chamfered_block_magnet_proto(mag_ir, mag_ro, blk_w, z_mag_bot, z_mag_top);
-        (proto, pole_arc_deg)
-    } else {
-        let proto = chamfered_magnet_proto(
-            mag_ir,
-            mag_ro,
-            z_mag_bot,
-            z_mag_top,
-            pole_arc_deg,
-        );
-        (proto, pole_arc_deg)
-    }
-}
-
+/// Chamfered solid cylindrical lamination ring for toroidal & slotless stator cores.
 fn chamfered_lamination_ring(r_in: f32, r_out: f32, z0: f32, z1: f32) -> TriMesh {
-    let ch = 0.25_f32.min((r_out - r_in) * 0.15).min((z1 - z0) * 0.15);
-    let prof = [
+    let ch = 0.25_f32
+        .min((r_out - r_in).max(0.2) * 0.15)
+        .min((z1 - z0).max(0.2) * 0.12);
+    let rz = [
         (r_in + ch, z0),
         (r_out - ch, z0),
         (r_out, z0 + ch),
@@ -319,22 +258,7 @@ fn chamfered_lamination_ring(r_in: f32, r_out: f32, z0: f32, z1: f32) -> TriMesh
         (r_in, z1 - ch),
         (r_in, z0 + ch),
     ];
-    revolve_profile_rz(&prof, 64, 360.0)
-}
-
-/// Shared axial Z bounds `(z_rear_brg_0, z_rear_brg_1)` for `cots.rotor_bearing` inside `RearEndbell`,
-/// used identically by `RotorBell`, `Bearings`, and `RearEndbell` so the hollow shaft never desynchronizes.
-pub fn rotor_bearing_z_bounds(
-    design: &ActuatorDesign,
-    cots: &ResolvedCotsBom,
-    z_endbell_bot: f32,
-) -> (f32, f32) {
-    let rear_brg_w = cots
-        .rotor_bearing
-        .width_mm
-        .clamp(3.0, design.housing.flange_thickness_mm + 2.2);
-    let z0 = z_endbell_bot + 0.9;
-    (z0, z0 + rear_brg_w)
+    revolve_profile_rz(&rz, 64, 360.0)
 }
 
 /// Shared torque-coupler hole circle `(coupler_r_mm, screw_r_mm, dowel_pin_r_mm)` on the `+Z` rotor
@@ -346,7 +270,7 @@ pub fn rotor_coupler_layout(
     let m = &design.motor;
     let mag_ir = (0.5 * m.stator_od_mm + 0.65).max(4.0);
     let hub_ir = (0.5 * design.gearbox.input_bore_mm()).clamp(1.5, mag_ir - 3.5);
-    let shaft_brg_r = (0.5 * cots.rotor_bearing.bore_mm - 0.06).max(hub_ir + 0.85);
+    let shaft_brg_r = (0.5 * cots.rotor_bearing.bore_mm - 0.08).max(hub_ir + 0.85);
     let shaft_sh_r = (shaft_brg_r + cots.rotor_bearing.shoulder_min_radial_mm)
         .min(0.5 * cots.rotor_bearing.od_mm - 0.8)
         .max(shaft_brg_r + 0.45);
@@ -366,21 +290,19 @@ pub fn rotor_coupler_layout(
 pub fn build_motor_subassembly(
     design: &ActuatorDesign,
     dims: &DerivedDimensions,
+    env: &crate::design::ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     cutaway: bool,
     arc_deg: f32,
+    include_cad_specs: bool,
 ) -> MotorBuildOutput {
     let m = &design.motor;
-    let h = &design.housing;
 
-    let z_motor_top = -h.axial_clearance_mm;
-    let rotor_height = m.rotor_bell_height_mm();
-    let z_motor_bot = z_motor_top - rotor_height;
-
+    let z_motor_top = env.z_motor_top;
+    let z_motor_bot = env.z_motor_bot;
     let ovh = m.stator_topology.axial_overhang_mm();
-    // Leave >= 2.8 mm headroom at z_motor_top for RotorBell's +Z front drive plate (2.4 mm)
-    let stator_z0 = z_motor_bot + 2.5 + ovh + 0.4;
-    let stator_z1 = stator_z0 + m.stator_height_mm.max(4.0);
+    let stator_z0 = env.stator_z0;
+    let stator_z1 = env.stator_z1;
 
     let (stator_mesh, insulator_mesh, (phase_u, phase_v, phase_w)) = match &m.stator_topology {
         StatorTopology::SlottedConcentrated { .. } => build_slotted_concentrated(
@@ -431,51 +353,132 @@ pub fn build_motor_subassembly(
         ),
     };
 
-    // Stator lamination DXF spec (omitted if buying commercial COTS frameless kit)
-    let stator_cad = match &design.manufacturing.motor_source {
-        MotorSourceMode::CustomLaminationDxf => {
-            let (legs_pts, _, _) =
-                stator_star_legs_profile(m.stator_od_mm, m.stator_id_mm, m.slot_count, 0.21, None);
-            let lam_thick = 0.20_f32;
-            let lam_count = (m.stator_height_mm / lam_thick).round() as u32;
-            Some(PartCadSpec {
-                extrusions: Vec::new(),
-                revolutions: Vec::new(),
-                dxf_drawings: vec![DxfDrawingSpec {
+    // Stator lamination DXF spec matched to actual StatorTopology (omitted if buying COTS frameless kit)
+    let stator_cad = if !include_cad_specs {
+        None
+    } else {
+        match &design.manufacturing.motor_source {
+            MotorSourceMode::CustomLaminationDxf => {
+                let lam_thick = 0.20_f32;
+                let lam_count = (m.stator_height_mm / lam_thick).round() as u32;
+                let (outer_contour, inner_contour, topo_note) = match &m.stator_topology {
+                    StatorTopology::ToroidalWound {
+                        yoke_thickness_mm,
+                        radial_build_mm,
+                    } => {
+                        let r_out_lim = 0.5 * m.stator_od_mm;
+                        let r_in_lim = 0.5 * m.stator_id_mm.max(8.0);
+                        let rad_span = (r_out_lim - r_in_lim).max(4.0);
+                        let build = radial_build_mm.min(rad_span * 0.28).clamp(1.0, 4.0);
+                        let r_yoke_mid = 0.5 * (r_out_lim + r_in_lim);
+                        let yoke_half = (0.5 * yoke_thickness_mm)
+                            .min(0.5 * (rad_span - 2.0 * build))
+                            .max(1.2);
+                        let r_yoke_in = (r_yoke_mid - yoke_half).max(r_in_lim + 0.3);
+                        let r_yoke_out = (r_yoke_mid + yoke_half).min(r_out_lim - 0.3);
+                        (
+                            CadContour2D::circle(0.0, 0.0, r_yoke_out as f64, 72, "CUT_OUTER"),
+                            CadContour2D::circle(0.0, 0.0, r_yoke_in as f64, 64, "BORE_H7_FINISH"),
+                            format!(
+                                "Toroidal Ring Core: OD {:.2} mm x ID {:.2} mm (toothless yoke)",
+                                r_yoke_out * 2.0,
+                                r_yoke_in * 2.0
+                            ),
+                        )
+                    }
+                    StatorTopology::Slotless {
+                        winding_thickness_mm,
+                        ..
+                    } => {
+                        let r_out_lim = 0.5 * m.stator_od_mm;
+                        let r_in_lim = 0.5 * m.stator_id_mm.max(8.0);
+                        let w_thick = winding_thickness_mm
+                            .min((r_out_lim - r_in_lim) - 1.8)
+                            .clamp(1.2, 5.0);
+                        let r_iron_out = (r_out_lim - w_thick).max(r_in_lim + 1.5);
+                        (
+                            CadContour2D::circle(0.0, 0.0, r_iron_out as f64, 72, "CUT_OUTER"),
+                            CadContour2D::circle(0.0, 0.0, r_in_lim as f64, 64, "BORE_H7_FINISH"),
+                            format!(
+                                "Slotless Back-Iron Core: OD {:.2} mm x ID {:.2} mm",
+                                r_iron_out * 2.0,
+                                r_in_lim * 2.0
+                            ),
+                        )
+                    }
+                    StatorTopology::DistributedWound { .. } => {
+                        let (legs_pts, _, _) = stator_star_legs_profile(
+                            m.stator_od_mm,
+                            m.stator_id_mm,
+                            m.slot_count,
+                            0.14,
+                            None,
+                        );
+                        (
+                            CadContour2D::from_vec2(&legs_pts, "CUT_OUTER"),
+                            CadContour2D::circle(
+                                0.0,
+                                0.0,
+                                (0.5 * m.stator_id_mm) as f64,
+                                64,
+                                "BORE_H7_FINISH",
+                            ),
+                            format!("Distributed-Wound {}N Slotted Lamination", m.slot_count),
+                        )
+                    }
+                    StatorTopology::SlottedConcentrated { .. } => {
+                        let (legs_pts, _, _) = stator_star_legs_profile(
+                            m.stator_od_mm,
+                            m.stator_id_mm,
+                            m.slot_count,
+                            0.21,
+                            None,
+                        );
+                        (
+                            CadContour2D::from_vec2(&legs_pts, "CUT_OUTER"),
+                            CadContour2D::circle(
+                                0.0,
+                                0.0,
+                                (0.5 * m.stator_id_mm) as f64,
+                                64,
+                                "BORE_H7_FINISH",
+                            ),
+                            format!("Concentrated-Wound {}N Slotted Lamination", m.slot_count),
+                        )
+                    }
+                };
+                Some(PartCadSpec::dxf_only(vec![DxfDrawingSpec {
                     file_stem: "stator_lamination".to_string(),
                     title: format!(
                         "{} Stator Lamination 0.2mm Silicon Steel ({}x sheets = {:.1} mm stack)",
                         design.name, lam_count, m.stator_height_mm
                     ),
-                    outer_contours: vec![CadContour2D::from_vec2(&legs_pts, "CUT_OUTER")],
-                    inner_contours: vec![CadContour2D::circle(
-                        0.0,
-                        0.0,
-                        (0.5 * m.stator_id_mm) as f64,
-                        64,
-                        "BORE_H7_FINISH",
-                    )],
+                    outer_contours: vec![outer_contour],
+                    inner_contours: vec![inner_contour],
                     hole_circles: Vec::new(),
                     notes: vec![
+                        topo_note,
                         format!(
                             "Material: 0.20 mm Non-Oriented Silicon Steel (M250-35A / M19), Stack Qty: {}",
                             lam_count
                         ),
                         format!(
-                            "Winding Guidance (Out of Custom Fab): AWG {} magnet wire, ~{} turns/tooth",
+                            "Winding Guidance (Out of Custom Fab): AWG {} magnet wire, ~{} turns/coil",
                             cots.recommended_awg, cots.recommended_turns_per_coil
                         ),
                     ],
-                }],
-                ..PartCadSpec::default()
-            })
+                }]))
+            }
+            MotorSourceMode::FramelessCotsKit { .. } => None,
         }
-        MotorSourceMode::FramelessCotsKit { .. } => None,
     };
 
     // CNC Outrunner Rotor Bell (closed +Z drive floor mating Sun/Cam + integral hollow steel shaft -> rotor_bearing)
     let bell_or = 0.5 * dims.rotor_bell_od_mm;
-    let bi_t = design.manufacturing.rotor_back_iron_thickness_mm.clamp(1.5, 3.2);
+    let bi_t = design
+        .manufacturing
+        .rotor_back_iron_thickness_mm
+        .clamp(1.5, 3.2);
     let bell_ir = (bell_or - bi_t).max(0.5 * m.stator_od_mm + 2.1);
     let mag_ir = (0.5 * m.stator_od_mm + 0.65).max(4.0);
     let hub_ir = (0.5 * design.gearbox.input_bore_mm()).clamp(1.5, mag_ir - 3.5);
@@ -483,31 +486,33 @@ pub fn build_motor_subassembly(
     let floor_z0 = z_motor_top - 2.4;
     let floor_z1 = z_motor_top;
 
-    // Locate RearEndbell bearing pocket Z identically to RearEndbell & Bearings via shared helper
-    let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
-    let z_pcb_top = z_motor_bot - h.axial_clearance_mm;
-    let z_pcb_bot = z_pcb_top - 1.6;
-    let z_endbell_top = z_pcb_bot - driver_bay_mm;
-    let z_endbell_bot = z_endbell_top - h.flange_thickness_mm;
-    let (z_rear_brg_0, z_rear_brg_1) = rotor_bearing_z_bounds(design, cots, z_endbell_bot);
+    // Locate RearEndbell bearing pocket Z identically to RearEndbell & Bearings via ActuatorEnvelope
+    let z_rear_brg_0 = env.z_rear_brg_0;
+    let z_rear_brg_1 = env.z_rear_brg_1;
 
     // 0.08 mm clean slip/step clearances stop cutaway Z-fighting between RotorBell shaft and RotorBearing
     let shaft_brg_r = (0.5 * cots.rotor_bearing.bore_mm - 0.08).max(hub_ir + 0.85);
     let shaft_sh_r = (shaft_brg_r + cots.rotor_bearing.shoulder_min_radial_mm)
         .min(0.5 * cots.rotor_bearing.od_mm - 0.8)
         .max(shaft_brg_r + 0.45);
-    let clip_w = cots.rotor_shaft_circlip.groove_width_mm.clamp(0.8, 2.2);
+    let clip_w = cots.rotor_shaft_circlip.groove_width_mm.clamp(0.7, 2.2);
     let clip_gr_r = (0.5 * cots.rotor_shaft_circlip.groove_dia_mm)
         .min(shaft_brg_r - 0.15)
         .max(hub_ir + 0.45);
-    let shaft_z_tip = z_rear_brg_0 - clip_w - 0.8;
+    // Shaft tip stays recessed >= 0.25 mm inside RearEndbell mounting face (`env.z_endbell_bot`)
+    let shaft_z_tip = (z_rear_brg_0 - clip_w - 0.8).max(env.z_endbell_bot + 0.20);
     let z_sh_step = z_rear_brg_1 + 0.08;
 
     // Torque-coupling bolt circle & cooling/balance vent layout on +Z rotor drive floor
     let coupler_layout = rotor_coupler_layout(design, cots);
     let (coupler_r, has_coupler_bolts, coupler_bolt_r, coupler_pin_r) = match coupler_layout {
         Some((cr, sr, pr)) => (cr, true, sr, pr),
-        None => ((shaft_sh_r + 2.8).min(mag_ir - 3.0), false, 0.5 * cots.coupler_screw.clearance_h13_mm, 0.5 * cots.dowel_pin.diameter_mm.min(2.5)),
+        None => (
+            (shaft_sh_r + 2.8).min(mag_ir - 3.0),
+            false,
+            0.5 * cots.coupler_screw.clearance_h13_mm,
+            0.5 * cots.dowel_pin.diameter_mm.min(2.5),
+        ),
     };
     let vent_r = (0.5 * (coupler_r + mag_ir)).clamp(shaft_sh_r + 3.6, mag_ir - 2.6);
     let has_vents = vent_r > coupler_r + 2.6 && mag_ir - vent_r >= 2.4;
@@ -538,7 +543,8 @@ pub fn build_motor_subassembly(
             );
             coupler_bolts_mesh.append_translated(&s_bolt, [0.0, 0.0, 0.0]);
         }
-        // 2x DIN 6325 shear dowel pins linking RotorBell <-> Sun/Cam flange across axial clearance
+        // 2x DIN 6325 shear dowel pins linking RotorBell <-> Sun/Cam drive hub strictly below z_gear_bot
+        let d_pin_z1 = (env.z_gear_bot - 0.15).max(floor_z1 + 0.15);
         for k in 0..2 {
             let a = std::f32::consts::FRAC_PI_4 + (k as f32) * std::f32::consts::PI;
             let px = coupler_r * a.cos();
@@ -549,9 +555,9 @@ pub fn build_motor_subassembly(
                 coupler_pin_r as f64,
                 12,
                 "Rotor Coupler Shear Pin",
-                "h6",
+                "H7",
             ));
-            let d_pin = solid_cylinder(px, py, coupler_pin_r, floor_z0 + 0.2, floor_z1 + 1.8, 12);
+            let d_pin = solid_cylinder(px, py, coupler_pin_r, floor_z0 + 0.2, d_pin_z1, 12);
             coupler_bolts_mesh.append_translated(&d_pin, [0.0, 0.0, 0.0]);
         }
     }
@@ -573,7 +579,11 @@ pub fn build_motor_subassembly(
     let bell_wall_h = z_motor_top - z_motor_bot;
     let enc_pkt_r = (0.5 * design.manufacturing.encoder_magnet_dia_mm + 0.12)
         .clamp(hub_ir + 0.15, (shaft_brg_r - 0.8).max(hub_ir + 0.15));
-    let enc_pkt_depth = design.manufacturing.encoder_magnet_thickness_mm.clamp(0.8, 3.0).min(clip_w + 0.5);
+    let enc_pkt_depth = design
+        .manufacturing
+        .encoder_magnet_thickness_mm
+        .clamp(0.8, 3.0)
+        .min(clip_w + 0.5);
     let has_enc_step = enc_pkt_r > hub_ir + 0.35 && enc_pkt_r < clip_gr_r - 0.4;
     let mut rotor_full_rz = Vec::new();
     if has_enc_step {
@@ -621,6 +631,8 @@ pub fn build_motor_subassembly(
         ]);
     }
 
+    // Split RotorBell strictly along the horizontal plane z = floor_z0 so drive plate, skirt, and
+    // integral shaft stay 100% fused with ZERO radial air gap under print compensation!
     let floor_ext = ExtrudedCadPart {
         name: "RotorBell_DrivePlate".to_string(),
         z0_mm: floor_z0 as f64,
@@ -631,22 +643,41 @@ pub fn build_motor_subassembly(
         inner_loops: vec![CadContour2D::circle(
             0.0,
             0.0,
-            shaft_sh_r as f64,
+            hub_ir as f64,
             36,
             "BORE_H7_FINISH",
         )],
         circular_holes: floor_cad_holes.clone(),
     };
-    let skirt_only_rz = [
+    // Match cooling grooves in skirt_only_rz and encoder pocket in shaft_only_rz for 100% STEP/STL/viewport parity
+    let mut skirt_only_rz = vec![
         (bell_ir, z_motor_bot + 0.35),
         (bell_ir + 0.35, z_motor_bot),
         (bell_or - 0.55, z_motor_bot),
         (bell_or, z_motor_bot + 0.55),
-        (bell_or, floor_z0),
-        (bell_ir, floor_z0),
     ];
-    let shaft_only_rz = [
-        (hub_ir, shaft_z_tip),
+    if bell_wall_h > 9.5 {
+        for frac in [0.36_f32, 0.64] {
+            let gz = z_motor_bot + bell_wall_h * frac;
+            if gz - 0.7 > z_motor_bot + 0.8 && gz + 0.7 < floor_z0 - 0.6 {
+                skirt_only_rz.extend_from_slice(&[
+                    (bell_or, gz - 0.65),
+                    (bell_or - 0.38, gz - 0.35),
+                    (bell_or - 0.38, gz + 0.35),
+                    (bell_or, gz + 0.65),
+                ]);
+            }
+        }
+    }
+    skirt_only_rz.extend_from_slice(&[(bell_or, floor_z0), (bell_ir, floor_z0)]);
+
+    let mut shaft_only_rz = Vec::new();
+    if has_enc_step {
+        shaft_only_rz.push((enc_pkt_r, shaft_z_tip));
+    } else {
+        shaft_only_rz.push((hub_ir, shaft_z_tip));
+    }
+    shaft_only_rz.extend_from_slice(&[
         (shaft_brg_r, shaft_z_tip),
         (shaft_brg_r, z_rear_brg_0 - clip_w),
         (clip_gr_r, z_rear_brg_0 - clip_w),
@@ -654,9 +685,15 @@ pub fn build_motor_subassembly(
         (shaft_brg_r, z_rear_brg_0),
         (shaft_brg_r, z_sh_step),
         (shaft_sh_r, z_sh_step),
-        (shaft_sh_r, floor_z1),
-        (hub_ir, floor_z1),
-    ];
+        (shaft_sh_r, floor_z0),
+        (hub_ir, floor_z0),
+    ]);
+    if has_enc_step {
+        shaft_only_rz.extend_from_slice(&[
+            (hub_ir, shaft_z_tip + enc_pkt_depth),
+            (enc_pkt_r, shaft_z_tip + enc_pkt_depth),
+        ]);
+    }
     let axial_holes: Vec<AxialHoleSpec> = floor_cad_holes
         .iter()
         .map(|h_f| AxialHoleSpec {
@@ -685,27 +722,26 @@ pub fn build_motor_subassembly(
             RevolvedCadPart {
                 name: "RotorBell_Skirt".to_string(),
                 axis_xy_mm: [0.0, 0.0],
-                rz_profile_mm: skirt_only_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
+                rz_profile_mm: skirt_only_rz
+                    .iter()
+                    .map(|&(r, z)| [r as f64, z as f64])
+                    .collect(),
                 segments: 72,
             },
             RevolvedCadPart {
                 name: "RotorBell_Shaft".to_string(),
                 axis_xy_mm: [0.0, 0.0],
-                rz_profile_mm: shaft_only_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
+                rz_profile_mm: shaft_only_rz
+                    .iter()
+                    .map(|&(r, z)| [r as f64, z as f64])
+                    .collect(),
                 segments: 44,
             },
         ],
+        extra_extrusions: Vec::new(),
         holes: axial_holes,
         bosses: Vec::new(),
         segments: 72,
-    };
-
-    let rotor_cad = PartCadSpec {
-        unified_revolved: Some(rotor_unified.clone()),
-        stacked_solid: None,
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: Vec::new(),
     };
 
     let rotor_mesh = if cutaway {
@@ -716,6 +752,12 @@ pub fn build_motor_subassembly(
         m_cut
     } else {
         rotor_unified.to_tri_mesh(0.0, 0.0)
+    };
+
+    let rotor_cad = if include_cad_specs {
+        Some(PartCadSpec::unified(rotor_unified, Vec::new()))
+    } else {
+        None
     };
 
     // Thin precision stainless/silver magnet-retaining balance ring recessed at -Z bell rim
@@ -753,13 +795,7 @@ pub fn build_motor_subassembly(
             .max(mag_ir + 0.6);
         chamfered_block_magnet_proto(mag_ir, mag_ro, blk_w, z_mag_bot, z_mag_top)
     } else {
-        chamfered_magnet_proto(
-            mag_ir,
-            bell_ir - 0.06,
-            z_mag_bot,
-            z_mag_top,
-            pole_arc_deg,
-        )
+        chamfered_magnet_proto(mag_ir, bell_ir - 0.06, z_mag_bot, z_mag_top, pole_arc_deg)
     };
     let mut north_poles = TriMesh::empty();
     let mut south_poles = TriMesh::empty();
@@ -806,16 +842,18 @@ pub fn build_motor_subassembly(
                 "0.2 mm Silicon Steel Lamination DXF"
             },
             cad_spec: stator_cad,
-            submeshes: vec![SubMesh {
-                label: "Epoxy Slot Bobbins".to_string(),
-                mesh: insulator_mesh,
-                pbr: insulator_pbr,
-                hex_color: "#2E6B47".to_string(),
-            }],
+            submeshes: vec![SubMesh::new(
+                "Epoxy Slot Bobbins",
+                insulator_mesh,
+                insulator_pbr,
+                "#2E6B47",
+            )],
         },
         windings_part: GeneratedPart {
             role: PartRole::CopperWindings,
-            name: PartRole::CopperWindings.display_name_for(design).to_string(),
+            name: PartRole::CopperWindings
+                .display_name_for(design)
+                .to_string(),
             mesh: phase_u,
             pbr: copper_pbr,
             hex_color: "#F56629".to_string(),
@@ -823,18 +861,8 @@ pub fn build_motor_subassembly(
             fab_note: "Hand/Shop Winding (Excluded from Custom Fab)",
             cad_spec: None,
             submeshes: vec![
-                SubMesh {
-                    label: "Phase V".to_string(),
-                    mesh: phase_v,
-                    pbr: copper_pbr,
-                    hex_color: "#F56629".to_string(),
-                },
-                SubMesh {
-                    label: "Phase W".to_string(),
-                    mesh: phase_w,
-                    pbr: copper_pbr,
-                    hex_color: "#F56629".to_string(),
-                },
+                SubMesh::new("Phase V", phase_v, copper_pbr, "#F56629"),
+                SubMesh::new("Phase W", phase_w, copper_pbr, "#F56629"),
             ],
         },
         rotor_part: GeneratedPart {
@@ -845,12 +873,16 @@ pub fn build_motor_subassembly(
             hex_color: "#333840".to_string(),
             printable_for_stl: true,
             fab_note: rotor_fab_note,
-            cad_spec: Some(rotor_cad),
+            cad_spec: rotor_cad,
             submeshes: vec![SubMesh {
                 label: "Balance Retaining Collar".to_string(),
                 mesh: collar_mesh,
                 pbr: collar_pbr,
                 hex_color: "#C2C7D1".to_string(),
+                cad_spec: None,
+                attach_role: None,
+                orbit_index: None,
+                xray_shell: true,
             }],
         },
         magnets_part: GeneratedPart {
@@ -862,12 +894,12 @@ pub fn build_motor_subassembly(
             printable_for_stl: false,
             fab_note: "COTS N52SH Arc / Breadloaf Magnets",
             cad_spec: None,
-            submeshes: vec![SubMesh {
-                label: "South Poles".to_string(),
-                mesh: south_poles,
-                pbr: south_pbr,
-                hex_color: "#C7423D".to_string(),
-            }],
+            submeshes: vec![SubMesh::new(
+                "South Poles",
+                south_poles,
+                south_pbr,
+                "#C7423D",
+            )],
         },
         coupler_bolts_mesh,
         z_motor_bot,
@@ -899,8 +931,13 @@ fn build_slotted_concentrated(
 ) -> (TriMesh, TriMesh, (TriMesh, TriMesh, TriMesh)) {
     let leg_frac = 0.17;
     let r_tip_full = 0.5 * stator_od_mm;
-    let (stator_legs, r_root, _) =
-        stator_star_legs_profile(stator_od_mm, stator_id_mm, slot_count, leg_frac, Some(r_tip_full - 0.12));
+    let (stator_legs, r_root, _) = stator_star_legs_profile(
+        stator_od_mm,
+        stator_id_mm,
+        slot_count,
+        leg_frac,
+        Some(r_tip_full - 0.12),
+    );
     let stator_inner = circle_contour(0.5 * stator_id_mm.max(8.0), 48);
     let mut stator_mesh =
         extrude_annular_contour(&stator_legs, &stator_inner, stator_z0, stator_z1, 0.0, 1);
@@ -978,7 +1015,11 @@ fn build_slotted_concentrated(
         let a_left = -side_ang;
         let a_right = side_ang;
         // Left flank rising inside slot
-        for &z in &[stator_z0 + 0.1, 0.5 * (stator_z0 + stator_z1), stator_z1 - 0.1] {
+        for &z in &[
+            stator_z0 + 0.1,
+            0.5 * (stator_z0 + stator_z1),
+            stator_z1 - 0.1,
+        ] {
             stations.push((
                 Vec3::new(layer_r * a_left.cos(), layer_r * a_left.sin(), z),
                 Vec3::new(a_left.cos(), a_left.sin(), 0.0),
@@ -994,7 +1035,11 @@ fn build_slotted_concentrated(
             ));
         }
         // Right flank descending inside adjacent slot
-        for &z in &[stator_z1 - 0.1, 0.5 * (stator_z0 + stator_z1), stator_z0 + 0.1] {
+        for &z in &[
+            stator_z1 - 0.1,
+            0.5 * (stator_z0 + stator_z1),
+            stator_z0 + 0.1,
+        ] {
             stations.push((
                 Vec3::new(layer_r * a_right.cos(), layer_r * a_right.sin(), z),
                 Vec3::new(a_right.cos(), a_right.sin(), 0.0),
@@ -1041,8 +1086,13 @@ fn build_distributed_wound(
     stator_z1: f32,
 ) -> (TriMesh, TriMesh, (TriMesh, TriMesh, TriMesh)) {
     let r_tip_full = 0.5 * stator_od_mm;
-    let (stator_legs, r_root, _) =
-        stator_star_legs_profile(stator_od_mm, stator_id_mm, slot_count, 0.14, Some(r_tip_full - 0.12));
+    let (stator_legs, r_root, _) = stator_star_legs_profile(
+        stator_od_mm,
+        stator_id_mm,
+        slot_count,
+        0.14,
+        Some(r_tip_full - 0.12),
+    );
     let stator_inner = circle_contour(0.5 * stator_id_mm.max(8.0), 48);
     let mut stator_mesh =
         extrude_annular_contour(&stator_legs, &stator_inner, stator_z0, stator_z1, 0.0, 1);
@@ -1106,7 +1156,11 @@ fn build_distributed_wound(
 
         let mut stations = Vec::with_capacity(16);
         let arc_steps = 5usize;
-        for &z in &[stator_z0 + 0.2, 0.5 * (stator_z0 + stator_z1), stator_z1 - 0.2] {
+        for &z in &[
+            stator_z0 + 0.2,
+            0.5 * (stator_z0 + stator_z1),
+            stator_z1 - 0.2,
+        ] {
             stations.push((
                 Vec3::new(r_leg * a_start.cos(), r_leg * a_start.sin(), z),
                 Vec3::new(a_start.cos(), a_start.sin(), 0.0),
@@ -1124,7 +1178,11 @@ fn build_distributed_wound(
                 Vec3::new(a.cos(), a.sin(), 0.25),
             ));
         }
-        for &z in &[stator_z1 - 0.2, 0.5 * (stator_z0 + stator_z1), stator_z0 + 0.2] {
+        for &z in &[
+            stator_z1 - 0.2,
+            0.5 * (stator_z0 + stator_z1),
+            stator_z0 + 0.2,
+        ] {
             stations.push((
                 Vec3::new(r_leg * a_end.cos(), r_leg * a_end.sin(), z),
                 Vec3::new(a_end.cos(), a_end.sin(), 0.0),

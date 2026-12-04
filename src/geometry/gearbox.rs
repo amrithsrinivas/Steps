@@ -1,13 +1,13 @@
 use glam::Vec2;
 
 use crate::design::{
-    ActuatorDesign, CycloidalGearboxParams, DerivedDimensions, GearboxSpec, PlanetaryGearboxParams,
-    ResolvedCotsBom, effective_thread_prep, screw_hole_spec,
+    ActuatorDesign, ActuatorEnvelope, CycloidalGearboxParams, DerivedDimensions, GearboxSpec,
+    PlanetaryGearboxParams, ResolvedCotsBom, effective_thread_prep, screw_hole_spec,
 };
 
 use super::brep::{
-    AxialHoleSpec, CadContour2D, DxfDrawingSpec, ExtrudedCadPart, HoleFeature2D, PartCadSpec,
-    RevolvedCadPart, StackedExtrusionsSolid, UnifiedRevolvedPart,
+    AxialHoleSpec, CadBody, CadContour2D, DxfDrawingSpec, ExtrudedCadPart, HoleFeature2D,
+    PartCadSpec, RevolvedCadPart, StackedExtrusionsSolid, UnifiedRevolvedPart,
 };
 use super::extrude::{
     circle_contour, extrude_annular_cutaway_twisted, revolve_profile_rz, solid_cylinder,
@@ -26,6 +26,7 @@ pub struct GearboxBuildOutput {
     pub insert_part: Option<GeneratedPart>,
     pub output_part: GeneratedPart,
     pub cots_pins_mesh: TriMesh,
+    pub output_bolt_positions: Vec<(f32, f32)>,
     pub ring_pocket_r: f32,
     pub carrier_od_r: f32,
     pub carrier_id_r: f32,
@@ -37,12 +38,23 @@ pub struct GearboxBuildOutput {
     pub z_out_brg_top: f32,
 }
 
+/// Shared front DIN 472 circlip groove outer radius used identically by `MotorHousingBarrel`
+/// and the front circlip mesh in `parts.rs`.
+pub fn front_circlip_groove_r(cots: &ResolvedCotsBom, housing_outer_r: f32) -> f32 {
+    let out_brg_or = 0.5 * cots.main_output_bearing.od_mm + 0.08;
+    let barrel_front_or = housing_outer_r.max(out_brg_or + 3.4);
+    (0.5 * cots.housing_bore_circlip.groove_dia_mm)
+        .max(out_brg_or + 0.7)
+        .min(barrel_front_or - 1.1)
+}
+
 /// Generate the modular gearbox subassembly (split HousingBarrel + RingGearInsert, input drive +
 /// torque coupler, reduction elements, perforated output flange, and separate COTS steel pins).
 #[allow(clippy::too_many_arguments)]
 pub fn build_gearbox_subassembly(
     design: &ActuatorDesign,
     dims: &DerivedDimensions,
+    env: &ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     cutaway: bool,
     arc_deg: f32,
@@ -51,12 +63,15 @@ pub fn build_gearbox_subassembly(
     housing_outer_r: f32,
     mnt_bolt_pcd_r: f32,
     flange_outer_r: f32,
+    include_cad_specs: bool,
+    helical_slices: usize,
 ) -> GearboxBuildOutput {
     match &design.gearbox {
         GearboxSpec::Planetary(g) => build_planetary_gearbox(
             design,
             g,
             dims,
+            env,
             cots,
             cutaway,
             arc_deg,
@@ -65,11 +80,14 @@ pub fn build_gearbox_subassembly(
             housing_outer_r,
             mnt_bolt_pcd_r,
             flange_outer_r,
+            include_cad_specs,
+            helical_slices,
         ),
         GearboxSpec::Cycloidal(c) => build_cycloidal_gearbox(
             design,
             c,
             dims,
+            env,
             cots,
             cutaway,
             arc_deg,
@@ -78,13 +96,14 @@ pub fn build_gearbox_subassembly(
             housing_outer_r,
             mnt_bolt_pcd_r,
             flange_outer_r,
+            include_cad_specs,
         ),
     }
 }
 
 /// Compute axial start bound for the input shaft/hub abutting the `+Z` front drive plate of `RotorBell`.
 pub fn gear_input_drive_z0(design: &ActuatorDesign) -> f32 {
-    -design.housing.axial_clearance_mm.max(0.6)
+    -design.housing.axial_clearance_mm.max(0.2)
 }
 
 /// Shared monolithic CNC/Print builder for the extended motor + gearbox + output-bearing barrel
@@ -112,8 +131,8 @@ fn build_motor_housing_barrel(
     let dowel_off = std::f32::consts::PI / (mnt_bolts as f32);
 
     let rear_flange_z0 = z_endbell_top;
-    let rear_flange_z1 = (z_endbell_top + design.housing.flange_thickness_mm.max(4.2) + 0.8)
-        .min(z_gear_bot - 1.5);
+    let rear_flange_z1 =
+        (z_endbell_top + design.housing.flange_thickness_mm.max(4.2) + 0.8).min(z_gear_bot - 1.5);
     let front_col_z0 = z_gear_top;
     let clip_w = cots.housing_bore_circlip.groove_width_mm.clamp(1.2, 4.5);
     let seal_w = (cots.output_lip_seal.width_mm * 0.45).clamp(2.0, 3.6);
@@ -121,18 +140,17 @@ fn build_motor_housing_barrel(
     let z_clip_1 = z_clip_0 + clip_w;
     let z_barrel_front = z_clip_1 + seal_w;
 
-    // 0.08 mm radial seat clearance stops cutaway/X-ray Z-fighting with MainOutputBearing OD
-    let out_brg_or = (0.5 * cots.main_output_bearing.od_mm + 0.08).min(ring_pocket_r - 0.55);
-    let clip_gr_r = (0.5 * cots.housing_bore_circlip.groove_dia_mm)
-        .max(out_brg_or + 0.7)
-        .min(housing_outer_r - 1.1);
+    // 0.08 mm radial seat clearance stops cutaway/X-ray Z-fighting with MainOutputBearing OD;
+    // never clamp below the actual bearing OD.
+    let out_brg_or = 0.5 * cots.main_output_bearing.od_mm + 0.08;
+    let barrel_front_or = housing_outer_r
+        .max(out_brg_or + 3.4)
+        .max(ring_pocket_r + 3.2);
+    let clip_gr_r = front_circlip_groove_r(cots, housing_outer_r);
     let seal_or = (0.5 * cots.output_lip_seal.od_mm + 0.06)
         .max(out_brg_or + 0.35)
         .min(clip_gr_r - 0.15)
         .max(out_brg_or + 0.20);
-    let barrel_front_or = housing_outer_r
-        .max(out_brg_or + 3.4)
-        .max(ring_pocket_r + 3.2);
 
     let mut rear_holes = Vec::with_capacity(mnt_bolts as usize + 2);
     let r_tap = 0.5 * mnt_drill_d;
@@ -221,7 +239,10 @@ fn build_motor_housing_barrel(
     let forward_rev = RevolvedCadPart {
         name: "HousingBarrel_ForwardBody".to_string(),
         axis_xy_mm: [0.0, 0.0],
-        rz_profile_mm: forward_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
+        rz_profile_mm: forward_rz
+            .iter()
+            .map(|&(r, z)| [r as f64, z as f64])
+            .collect(),
         segments: 72,
     };
 
@@ -230,6 +251,7 @@ fn build_motor_housing_barrel(
         rz_profile_mm: full_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
         flange_segments_for_mesh: vec![rear_ext],
         mesh_only_revolutions: vec![forward_rev],
+        extra_extrusions: Vec::new(),
         holes: rear_holes
             .iter()
             .map(|h_f| AxialHoleSpec {
@@ -260,13 +282,7 @@ fn build_motor_housing_barrel(
         unified.to_tri_mesh(0.0, 0.0)
     };
 
-    let cad = PartCadSpec {
-        unified_revolved: Some(unified),
-        stacked_solid: None,
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: Vec::new(),
-    };
+    let cad = PartCadSpec::unified(unified, Vec::new());
     (mesh, cad)
 }
 
@@ -279,12 +295,13 @@ fn build_perforated_output_stage(
     carrier_od_r: f32,
     pin_circle_r: f32,
     pin_count: u32,
+    pin_dia_override_mm: Option<f32>,
     pin_z0: f32,
     pin_z1: f32,
     z_carrier_bot: f32,
     z_carrier_top: f32,
     phase_offset_pin_rad: f32,
-) -> (TriMesh, TriMesh, PartCadSpec) {
+) -> (TriMesh, TriMesh, Vec<(f32, f32)>, PartCadSpec) {
     let h = &design.housing;
     let out_bolts = h.output_bolt_count.clamp(3, 12);
     let out_bcd_r = (0.5 * h.output_bolt_circle_mm)
@@ -294,8 +311,10 @@ fn build_perforated_output_stage(
     let (out_drill_d, _) = screw_hole_spec(cots.output_bolt, prep);
     let out_drill_r = 0.5 * out_drill_d;
     // Clamp pin bore cleanly inside flange annular bounds so pins never break through flange walls
-    let raw_pin_r = (0.5 * cots.planet_or_output_pin.diameter_mm).max(0.8);
-    let max_pin_fit = ((carrier_od_r - pin_circle_r - 0.5).min(pin_circle_r - carrier_id_r - 0.5)).max(0.0);
+    let raw_pin_r =
+        (0.5 * pin_dia_override_mm.unwrap_or(cots.planet_or_output_pin.diameter_mm)).max(0.8);
+    let max_pin_fit =
+        ((carrier_od_r - pin_circle_r - 0.5).min(pin_circle_r - carrier_id_r - 0.5)).max(0.0);
     let pin_r = raw_pin_r.min(max_pin_fit).max(0.5);
     let pins_fit_inside = (pin_circle_r + pin_r) <= carrier_od_r - 0.35
         && (pin_circle_r - pin_r) >= carrier_id_r + 0.35;
@@ -304,7 +323,8 @@ fn build_perforated_output_stage(
     let mut cots_pins_mesh = TriMesh::empty();
     let mut pin_centers = Vec::with_capacity(pin_count as usize);
     for k in 0..pin_count {
-        let a = phase_offset_pin_rad + std::f32::consts::TAU * (k as f32) / (pin_count.max(1) as f32);
+        let a =
+            phase_offset_pin_rad + std::f32::consts::TAU * (k as f32) / (pin_count.max(1) as f32);
         let px = pin_circle_r * a.cos();
         let py = pin_circle_r * a.sin();
         pin_centers.push((px, py));
@@ -315,7 +335,7 @@ fn build_perforated_output_stage(
                 pin_r as f64,
                 16,
                 format!("DIN 6325 Pin Ø{:.1} #{}", pin_r * 2.0, k + 1),
-                "m6",
+                "M7",
             ));
         }
         let pin = solid_cylinder(px, py, pin_r, pin_z0, pin_z1, 18);
@@ -324,6 +344,7 @@ fn build_perforated_output_stage(
 
     // Stagger output mounting bolts by half-pitch away from planet/output pins & skip any colliding candidate
     let bolt_phase = std::f32::consts::PI / (out_bolts as f32);
+    let mut placed_bolt_positions = Vec::with_capacity(out_bolts as usize);
     for k in 0..out_bolts {
         let a = bolt_phase + std::f32::consts::TAU * (k as f32) / (out_bolts as f32);
         let bx = out_bcd_r * a.cos();
@@ -334,6 +355,7 @@ fn build_perforated_output_stage(
             .iter()
             .all(|&(px, py)| (bx - px).hypot(by - py) >= pin_r + out_drill_r + 0.5);
         if fits_ring && clears_pins {
+            placed_bolt_positions.push((bx, by));
             flange_holes.push(HoleFeature2D::plain(
                 bx as f64,
                 by as f64,
@@ -397,9 +419,13 @@ fn build_perforated_output_stage(
 
     let unified = UnifiedRevolvedPart {
         name: "PlanetCarrier".to_string(),
-        rz_profile_mm: carrier_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
+        rz_profile_mm: carrier_rz
+            .iter()
+            .map(|&(r, z)| [r as f64, z as f64])
+            .collect(),
         flange_segments_for_mesh: vec![flange_ext],
         mesh_only_revolutions: rev_mesh_pieces,
+        extra_extrusions: Vec::new(),
         holes: flange_holes
             .iter()
             .map(|h_f| AxialHoleSpec {
@@ -421,31 +447,17 @@ fn build_perforated_output_stage(
     };
 
     let mesh = unified.to_tri_mesh(0.0, 0.0);
-    let cad = PartCadSpec {
-        unified_revolved: Some(unified),
-        stacked_solid: None,
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: Vec::new(),
-    };
+    let cad = PartCadSpec::unified(unified, Vec::new());
 
-    (mesh, cots_pins_mesh, cad)
+    (mesh, cots_pins_mesh, placed_bolt_positions, cad)
 }
 
-/// Helper building plain Wire-EDM / Stamping axial dowel holes inside the split `RingGearInsert` rim.
-fn ring_insert_pin_holes(
-    design: &ActuatorDesign,
-    cots: &ResolvedCotsBom,
-    ring_inner_lim_r: f32,
-    insert_or: f32,
-) -> Vec<HoleFeature2D> {
-    let wall = (insert_or - ring_inner_lim_r).max(0.0);
-    if wall < 2.2 {
+/// Helper building plain Wire-EDM / Stamping axial dowel holes inside the split `RingGearInsert` rim,
+/// driven directly from `ActuatorEnvelope::ring_insert_dowels` so holes and pins share exact geometry.
+fn ring_insert_pin_holes(dowels: Option<(f32, f32, u32)>) -> Vec<HoleFeature2D> {
+    let Some((pin_pcd_r, hole_r, pin_count)) = dowels else {
         return Vec::new();
-    }
-    let pin_pcd_r = 0.5 * (ring_inner_lim_r + insert_or);
-    let pin_count = design.housing.mounting_bolt_count.clamp(4, 12);
-    let hole_r = (0.5 * cots.dowel_pin.diameter_mm).min(wall * 0.32).max(0.75);
+    };
     let mut cad_holes = Vec::with_capacity(pin_count as usize);
     for k in 0..pin_count {
         let a = std::f32::consts::TAU * (k as f32) / (pin_count as f32);
@@ -456,7 +468,11 @@ fn ring_insert_pin_holes(
             cy as f64,
             hole_r as f64,
             14,
-            format!("RingInsert Anti-Rotation Pin Ø{:.1} #{}", hole_r * 2.0, k + 1),
+            format!(
+                "RingInsert Anti-Rotation Pin Ø{:.1} #{}",
+                hole_r * 2.0,
+                k + 1
+            ),
             "h6",
         ));
     }
@@ -468,14 +484,17 @@ fn build_planetary_gearbox(
     design: &ActuatorDesign,
     g: &PlanetaryGearboxParams,
     dims: &DerivedDimensions,
+    env: &ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     cutaway: bool,
     arc_deg: f32,
     z_endbell_top: f32,
-    housing_inner_r: f32,
+    _housing_inner_r: f32,
     housing_outer_r: f32,
     mnt_bolt_pcd_r: f32,
     flange_outer_r: f32,
+    include_cad_specs: bool,
+    helical_slices: usize,
 ) -> GearboxBuildOutput {
     let h = &design.housing;
     let z_gear_bot = 0.0_f32;
@@ -486,9 +505,17 @@ fn build_planetary_gearbox(
     let z_carrier_top = z_out_brg_top.max(z_carrier_bot + h.flange_thickness_mm);
 
     let helix_tan = g.helix_angle_deg.clamp(0.0, 30.0).to_radians().tan();
-    let axial_slices = if g.helix_angle_deg.abs() > 0.1 { 10 } else { 1 };
+    let axial_slices = if g.helix_angle_deg.abs() > 0.1 {
+        helical_slices.max(2)
+    } else {
+        1
+    };
     let z_drive_bot = gear_input_drive_z0(design);
-    let fab_gear_note = match design.manufacturing.effective_part_processes().planet_or_disc {
+    let fab_gear_note = match design
+        .manufacturing
+        .effective_part_processes()
+        .planet_or_disc
+    {
         crate::design::PartFabMethod::Print3D => "3D Print + Bore Ream",
         crate::design::PartFabMethod::StampedOrLaserSheet => "Laser/Stamped Steel Sheet",
         crate::design::PartFabMethod::CncMillTurn => "CNC Hob/Mill 4140",
@@ -496,12 +523,14 @@ fn build_planetary_gearbox(
     };
 
     // 1. Sun Gear (+ integral coaxial rotor-mating shoulder hub fused into ONE solid)
+    let tip_short = g.tip_shortening_coeff();
     let sun_phase = sun_initial_phase_rad(g.sun_teeth, g.planet_teeth);
     let sun_outer = external_gear_profile(InvoluteGearSpec {
         module_mm: g.module_mm,
         teeth: g.sun_teeth,
         pressure_angle_deg: g.pressure_angle_deg,
         profile_shift: g.profile_shift_sun,
+        tip_shortening: tip_short,
         backlash_mm: g.backlash_mm,
         phase_offset_rad: sun_phase,
         flank_samples: 5,
@@ -552,7 +581,13 @@ fn build_planetary_gearbox(
         twist_rad: 0.0,
         axial_slices: 1,
         outer: CadContour2D::circle(0.0, 0.0, sun_hub_r as f64, 40, "OUTER"),
-        inner_loops: vec![CadContour2D::circle(0.0, 0.0, sun_bore_r as f64, 36, "BORE_H7_FINISH")],
+        inner_loops: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            sun_bore_r as f64,
+            36,
+            "BORE_H7_FINISH",
+        )],
         circular_holes: coupler_holes,
     };
     let sun_teeth_cad = ExtrudedCadPart {
@@ -562,27 +597,46 @@ fn build_planetary_gearbox(
         twist_rad: sun_twist as f64,
         axial_slices,
         outer: CadContour2D::from_vec2(&sun_outer, "CUT_OUTER"),
-        inner_loops: vec![CadContour2D::circle(0.0, 0.0, sun_bore_r as f64, 36, "BORE_H7_FINISH")],
+        inner_loops: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            sun_bore_r as f64,
+            36,
+            "BORE_H7_FINISH",
+        )],
         circular_holes: Vec::new(),
     };
     let mut sun_mesh = sun_hub_cad.to_tri_mesh(0.0, 0.0);
     sun_mesh.append_translated(&sun_teeth_cad.to_tri_mesh(0.0, 0.0), [0.0, 0.0, 0.0]);
-    let sun_cad = PartCadSpec {
-        unified_revolved: None,
-        stacked_solid: Some(StackedExtrusionsSolid {
-            name: "SunGear".to_string(),
-            layers: vec![sun_hub_cad, sun_teeth_cad],
-        }),
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: vec![DxfDrawingSpec {
-            file_stem: "sun_gear_wire_edm".to_string(),
-            title: format!("{} Sun Gear ({}T m{:.2})", design.name, g.sun_teeth, g.module_mm),
-            outer_contours: vec![CadContour2D::from_vec2(&sun_outer, "CUT_OUTER")],
-            inner_contours: vec![CadContour2D::circle(0.0, 0.0, sun_bore_r as f64, 36, "BORE_H7_FINISH")],
-            hole_circles: Vec::new(),
-            notes: vec![format!("Teeth: {}, Module: {:.2} mm", g.sun_teeth, g.module_mm)],
-        }],
+    let sun_cad = if include_cad_specs {
+        Some(PartCadSpec::stacked(
+            StackedExtrusionsSolid {
+                name: "SunGear".to_string(),
+                layers: vec![sun_hub_cad, sun_teeth_cad],
+            },
+            vec![DxfDrawingSpec {
+                file_stem: "sun_gear_wire_edm".to_string(),
+                title: format!(
+                    "{} Sun Gear ({}T m{:.2})",
+                    design.name, g.sun_teeth, g.module_mm
+                ),
+                outer_contours: vec![CadContour2D::from_vec2(&sun_outer, "CUT_OUTER")],
+                inner_contours: vec![CadContour2D::circle(
+                    0.0,
+                    0.0,
+                    sun_bore_r as f64,
+                    36,
+                    "BORE_H7_FINISH",
+                )],
+                hole_circles: Vec::new(),
+                notes: vec![format!(
+                    "Teeth: {}, Module: {:.2} mm",
+                    g.sun_teeth, g.module_mm
+                )],
+            }],
+        ))
+    } else {
+        None
     };
 
     // 2. Planet Gear (COTS bearing OD seat + Wire-EDM DXF)
@@ -591,6 +645,7 @@ fn build_planetary_gearbox(
         teeth: g.planet_teeth,
         pressure_angle_deg: g.pressure_angle_deg,
         profile_shift: g.profile_shift_planet,
+        tip_shortening: tip_short,
         backlash_mm: g.backlash_mm,
         phase_offset_rad: 0.0,
         flank_samples: 4,
@@ -618,28 +673,32 @@ fn build_planetary_gearbox(
         circular_holes: Vec::new(),
     };
     let planet_mesh = planet_cad_part.to_tri_mesh(0.0, 0.0);
-    let planet_cad = PartCadSpec {
-        unified_revolved: None,
-        stacked_solid: None,
-        extrusions: vec![planet_cad_part],
-        revolutions: Vec::new(),
-        dxf_drawings: vec![DxfDrawingSpec {
-            file_stem: "planet_gear_wire_edm".to_string(),
-            title: format!(
-                "{} Planet Gear ({}T, Bore {:.2} mm for {})",
-                design.name, g.planet_teeth, g.planet_bore_mm, cots.planet_or_cam_bearing.sku
-            ),
-            outer_contours: vec![CadContour2D::from_vec2(&planet_outer, "CUT_OUTER")],
-            inner_contours: vec![CadContour2D::circle(
-                0.0,
-                0.0,
-                planet_bore_r as f64,
-                40,
-                "BORE_H7_FINISH",
-            )],
-            hole_circles: Vec::new(),
-            notes: vec![format!("Qty: {}, Bearing: {}", g.num_planets, cots.planet_or_cam_bearing.sku)],
-        }],
+    let planet_cad = if include_cad_specs {
+        Some(PartCadSpec::extrusions(
+            vec![planet_cad_part],
+            vec![DxfDrawingSpec {
+                file_stem: "planet_gear_wire_edm".to_string(),
+                title: format!(
+                    "{} Planet Gear ({}T, Bore {:.2} mm for {})",
+                    design.name, g.planet_teeth, g.planet_bore_mm, cots.planet_or_cam_bearing.sku
+                ),
+                outer_contours: vec![CadContour2D::from_vec2(&planet_outer, "CUT_OUTER")],
+                inner_contours: vec![CadContour2D::circle(
+                    0.0,
+                    0.0,
+                    planet_bore_r as f64,
+                    40,
+                    "BORE_H7_FINISH",
+                )],
+                hole_circles: Vec::new(),
+                notes: vec![format!(
+                    "Qty: {}, Bearing: {}",
+                    g.num_planets, cots.planet_or_cam_bearing.sku
+                )],
+            }],
+        ))
+    } else {
+        None
     };
 
     // 3. Monolithic Stepped Motor+Bearing Housing Barrel & Nested Wire-EDM/Stamped Ring Gear Insert
@@ -648,6 +707,7 @@ fn build_planetary_gearbox(
         teeth: g.ring_teeth,
         pressure_angle_deg: g.pressure_angle_deg,
         profile_shift: g.ring_profile_shift(),
+        tip_shortening: 0.0,
         backlash_mm: g.backlash_mm,
         phase_offset_rad: 0.0,
         flank_samples: 3,
@@ -658,14 +718,10 @@ fn build_planetary_gearbox(
         0.0
     };
 
-    let out_brg_or = 0.5 * cots.main_output_bearing.od_mm;
-    let ring_pocket_r = housing_inner_r
-        .max(out_brg_or + 1.2)
-        .max(0.5 * dims.ring_root_dia_mm + 1.1);
-    // Genuine 0.14 mm slip-fit radial gap inside MotorHousingBarrel pocket eliminates Z-fighting & overlap
-    let insert_or = (ring_pocket_r - 0.14).max(0.5 * dims.ring_root_dia_mm + 0.45);
+    let ring_pocket_r = env.ring_pocket_r;
+    let insert_or = env.insert_or;
 
-    let (mut barrel_mesh, barrel_cad) = build_motor_housing_barrel(
+    let (mut barrel_mesh, mut barrel_cad) = build_motor_housing_barrel(
         design,
         cots,
         z_endbell_top,
@@ -680,12 +736,15 @@ fn build_planetary_gearbox(
         cutaway,
     );
 
-    let ring_cad_holes = if design.manufacturing.split_ring_housing {
-        ring_insert_pin_holes(design, cots, 0.5 * dims.ring_root_dia_mm, insert_or)
-    } else {
-        Vec::new()
-    };
+    let ring_cad_holes = ring_insert_pin_holes(env.ring_insert_dowels);
     let ring_outer_c = circle_contour(insert_or, 96);
+    // In monolithic (!split_ring_housing) mode, tag the outer weld seam with "SEAM_JOIN" so
+    // print compensation keeps the ring gear embedded cleanly inside the barrel wall with zero air gap.
+    let ring_outer_layer = if design.manufacturing.split_ring_housing {
+        "CUT_OUTER"
+    } else {
+        "SEAM_JOIN"
+    };
 
     let ring_insert_cad_part = ExtrudedCadPart {
         name: "RingGearInsert".to_string(),
@@ -693,7 +752,7 @@ fn build_planetary_gearbox(
         z1_mm: z_gear_top as f64,
         twist_rad: ring_twist as f64,
         axial_slices,
-        outer: CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, "CUT_OUTER"),
+        outer: CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, ring_outer_layer),
         inner_loops: vec![CadContour2D::from_vec2(&ring_inner, "CUT_OUTER")],
         circular_holes: ring_cad_holes.clone(),
     };
@@ -725,36 +784,54 @@ fn build_planetary_gearbox(
         material_pbr_and_hex(design.carrier_material, PartRole::PlanetCarrier);
 
     let insert_part = if design.manufacturing.split_ring_housing {
-        let cad_ring = PartCadSpec {
-            unified_revolved: None,
-            stacked_solid: None,
-            extrusions: vec![ring_insert_cad_part],
-            revolutions: Vec::new(),
-            dxf_drawings: vec![DxfDrawingSpec {
-                file_stem: "ring_gear_wire_edm".to_string(),
-                title: format!("{} Internal Ring Gear ({}T m{:.2})", design.name, g.ring_teeth, g.module_mm),
-                outer_contours: vec![CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, "CUT_OUTER")],
-                inner_contours: vec![CadContour2D::from_vec2(&ring_inner, "CUT_OUTER")],
-                hole_circles: ring_cad_holes
-                    .iter()
-                    .map(|ch| (ch.cx_mm, ch.cy_mm, ch.radius_mm, "CUT_HOLES"))
-                    .collect(),
-                notes: vec![format!("Teeth: {}, Split Nested Wire-EDM/Stamped Insert", g.ring_teeth)],
-            }],
+        let cad_ring = if include_cad_specs {
+            Some(PartCadSpec::extrusions(
+                vec![ring_insert_cad_part],
+                vec![DxfDrawingSpec {
+                    file_stem: "ring_gear_wire_edm".to_string(),
+                    title: format!(
+                        "{} Internal Ring Gear ({}T m{:.2})",
+                        design.name, g.ring_teeth, g.module_mm
+                    ),
+                    outer_contours: vec![CadContour2D::circle(
+                        0.0,
+                        0.0,
+                        insert_or as f64,
+                        96,
+                        "CUT_OUTER",
+                    )],
+                    inner_contours: vec![CadContour2D::from_vec2(&ring_inner, "CUT_OUTER")],
+                    hole_circles: ring_cad_holes
+                        .iter()
+                        .map(|ch| (ch.cx_mm, ch.cy_mm, ch.radius_mm, "CUT_HOLES"))
+                        .collect(),
+                    notes: vec![format!(
+                        "Teeth: {}, Split Nested Wire-EDM/Stamped Insert",
+                        g.ring_teeth
+                    )],
+                }],
+            ))
+        } else {
+            None
         };
         Some(GeneratedPart {
             role: PartRole::RingGearInsert,
-            name: PartRole::RingGearInsert.display_name_for(design).to_string(),
+            name: PartRole::RingGearInsert
+                .display_name_for(design)
+                .to_string(),
             mesh: ring_insert_mesh,
             pbr: insert_pbr,
             hex_color: insert_hex,
             printable_for_stl: true,
             fab_note: fab_gear_note,
-            cad_spec: Some(cad_ring),
+            cad_spec: cad_ring,
             submeshes: Vec::new(),
         })
     } else {
         barrel_mesh.append_translated(&ring_insert_mesh, [0.0, 0.0, 0.0]);
+        if let CadBody::UnifiedRevolved(ref mut uni) = barrel_cad.body {
+            uni.extra_extrusions.push(ring_insert_cad_part);
+        }
         None
     };
 
@@ -762,24 +839,24 @@ fn build_planetary_gearbox(
     let carrier_od_r = (0.5 * cots.main_output_bearing.bore_mm - 0.12)
         .min(ring_pocket_r - 2.0)
         .max(8.0);
-    let carrier_id_r = (0.5 * g.sun_bore_mm + 4.0)
-        .min(carrier_od_r - 4.0)
-        .max(4.0);
+    let carrier_id_r = (0.5 * g.sun_bore_mm + 4.0).min(carrier_od_r - 4.0).max(4.0);
     let e_clip_t = cots.planet_pin_eclip.thickness_mm.clamp(0.4, 1.3);
     let pin_z1_exposed = z_carrier_top + e_clip_t + 0.30;
-    let (carrier_mesh, cots_pins_mesh, carrier_cad) = build_perforated_output_stage(
-        design,
-        cots,
-        carrier_id_r,
-        carrier_od_r,
-        dims.carrier_orbit_radius_mm,
-        g.num_planets.max(1),
-        z_gear_bot - 0.45,
-        pin_z1_exposed,
-        z_carrier_bot,
-        z_carrier_top,
-        0.0,
-    );
+    let (carrier_mesh, cots_pins_mesh, output_bolt_positions, carrier_cad) =
+        build_perforated_output_stage(
+            design,
+            cots,
+            carrier_id_r,
+            carrier_od_r,
+            dims.carrier_orbit_radius_mm,
+            g.num_planets.max(1),
+            None,
+            z_gear_bot - 0.45,
+            pin_z1_exposed,
+            z_carrier_bot,
+            z_carrier_top,
+            0.0,
+        );
 
     GearboxBuildOutput {
         input_part: GeneratedPart {
@@ -790,7 +867,7 @@ fn build_planetary_gearbox(
             hex_color: sun_hex,
             printable_for_stl: true,
             fab_note: fab_gear_note,
-            cad_spec: Some(sun_cad),
+            cad_spec: sun_cad,
             submeshes: Vec::new(),
         },
         reduction_part: GeneratedPart {
@@ -801,7 +878,7 @@ fn build_planetary_gearbox(
             hex_color: planet_hex,
             printable_for_stl: true,
             fab_note: fab_gear_note,
-            cad_spec: Some(planet_cad),
+            cad_spec: planet_cad,
             submeshes: Vec::new(),
         },
         housing_part: GeneratedPart {
@@ -816,7 +893,11 @@ fn build_planetary_gearbox(
             } else {
                 "CNC Lathe + 3-Axis Mill"
             },
-            cad_spec: Some(barrel_cad),
+            cad_spec: if include_cad_specs {
+                Some(barrel_cad)
+            } else {
+                None
+            },
             submeshes: Vec::new(),
         },
         insert_part,
@@ -828,14 +909,19 @@ fn build_planetary_gearbox(
             hex_color: carrier_hex,
             printable_for_stl: true,
             fab_note: if design.manufacturing.fabrication_process.is_printed() {
-                "3D Print + Ream m6 Pin Bores"
+                "3D Print + Ream M7 Pin Bores"
             } else {
-                "CNC Mill + H7/m6 Pin Ream"
+                "CNC Mill + H7/M7 Pin Ream"
             },
-            cad_spec: Some(carrier_cad),
+            cad_spec: if include_cad_specs {
+                Some(carrier_cad)
+            } else {
+                None
+            },
             submeshes: Vec::new(),
         },
         cots_pins_mesh,
+        output_bolt_positions,
         ring_pocket_r,
         carrier_od_r,
         carrier_id_r,
@@ -901,7 +987,10 @@ fn cycloidal_pin_pocket_inner_contour(c: &CycloidalGearboxParams, rp: f32, rr: f
             let frac = step as f32 / 8.0;
             // Local direction around pin from backward tangent -> radial outward -> forward tangent
             let local_a = center_a - std::f32::consts::FRAC_PI_2 + frac * std::f32::consts::PI;
-            let cand = Vec2::new(px + (rr + 0.03) * local_a.cos(), py + (rr + 0.03) * local_a.sin());
+            let cand = Vec2::new(
+                px + (rr + 0.03) * local_a.cos(),
+                py + (rr + 0.03) * local_a.sin(),
+            );
             if cand.length() >= r_land - 0.15 {
                 pts.push(cand);
             }
@@ -924,14 +1013,16 @@ fn build_cycloidal_gearbox(
     design: &ActuatorDesign,
     c: &CycloidalGearboxParams,
     _dims: &DerivedDimensions,
+    env: &ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     cutaway: bool,
     arc_deg: f32,
     z_endbell_top: f32,
-    housing_inner_r: f32,
+    _housing_inner_r: f32,
     housing_outer_r: f32,
     mnt_bolt_pcd_r: f32,
     flange_outer_r: f32,
+    include_cad_specs: bool,
 ) -> GearboxBuildOutput {
     let h = &design.housing;
     let disc_n = c.disc_count.clamp(1, 2);
@@ -944,15 +1035,20 @@ fn build_cycloidal_gearbox(
     let z_out_brg_top = z_carrier_bot + out_brg_w;
     let z_carrier_top = z_out_brg_top.max(z_carrier_bot + h.flange_thickness_mm);
     let z_drive_bot = gear_input_drive_z0(design);
-    let fab_gear_note = match design.manufacturing.effective_part_processes().planet_or_disc {
+    let fab_gear_note = match design
+        .manufacturing
+        .effective_part_processes()
+        .planet_or_disc
+    {
         crate::design::PartFabMethod::Print3D => "3D Print + Bore Ream",
         crate::design::PartFabMethod::StampedOrLaserSheet => "Laser/Stamped Steel Sheet",
         crate::design::PartFabMethod::CncMillTurn => "CNC Mill 4140 + Grind",
         crate::design::PartFabMethod::WireEdm => "Wire-EDM 4140 + Surface Grind",
     };
 
-    // 1. Input Eccentric Cam Shaft (drive collar + h5 cam journal lobes == cots.planet_or_cam_bearing.bore_mm + ground center spacer)
-    let cam_journal_r = 0.5 * cots.planet_or_cam_bearing.bore_mm;
+    // 1. Input Eccentric Cam Shaft (drive collar + h5 cam journal lobes + ground center spacer)
+    let (cam_od_mm, cam_journal_mm, actual_pin_d) = design.resolved_cycloidal_fit(c, cots);
+    let cam_journal_r = 0.5 * cam_journal_mm;
     let max_in_r = (cam_journal_r - c.eccentricity_mm - 0.85).max(1.2);
     let input_r_in = (0.5 * c.input_bore_mm.max(2.0)).min(max_in_r).max(1.2);
     let spacer_r = (cam_journal_r + c.eccentricity_mm + 1.4).max(cam_journal_r + 1.8);
@@ -983,7 +1079,9 @@ fn build_cycloidal_gearbox(
                 "H7",
             ));
         }
-        spacer_r.max(cr + tap_r.max(pr) + 1.3).min(0.5 * design.motor.stator_od_mm + 1.2)
+        spacer_r
+            .max(cr + tap_r.max(pr) + 1.3)
+            .min(0.5 * design.motor.stator_od_mm + 1.2)
     } else {
         spacer_r
     };
@@ -996,7 +1094,13 @@ fn build_cycloidal_gearbox(
         twist_rad: 0.0,
         axial_slices: 1,
         outer: CadContour2D::circle(0.0, 0.0, drive_collar_r as f64, 48, "OUTER"),
-        inner_loops: vec![CadContour2D::circle(0.0, 0.0, input_r_in as f64, 36, "BORE_H7_FINISH")],
+        inner_loops: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            input_r_in as f64,
+            36,
+            "BORE_H7_FINISH",
+        )],
         circular_holes: cam_drive_holes,
     };
     let mut cam_mesh = drive_collar.to_tri_mesh(0.0, 0.0);
@@ -1010,8 +1114,20 @@ fn build_cycloidal_gearbox(
         z1_mm: disc0_z1 as f64,
         twist_rad: 0.0,
         axial_slices: 1,
-        outer: CadContour2D::circle(c.eccentricity_mm as f64, 0.0, cam_journal_r as f64, 40, "OUTER"),
-        inner_loops: vec![CadContour2D::circle(0.0, 0.0, input_r_in as f64, 36, "BORE_H7_FINISH")],
+        outer: CadContour2D::circle(
+            c.eccentricity_mm as f64,
+            0.0,
+            cam_journal_r as f64,
+            40,
+            "OUTER",
+        ),
+        inner_loops: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            input_r_in as f64,
+            36,
+            "BORE_H7_FINISH",
+        )],
         circular_holes: Vec::new(),
     };
     cam_mesh.append_translated(&lobe0.to_tri_mesh(0.0, 0.0), [0.0, 0.0, 0.0]);
@@ -1027,7 +1143,13 @@ fn build_cycloidal_gearbox(
             twist_rad: 0.0,
             axial_slices: 1,
             outer: CadContour2D::circle(0.0, 0.0, spacer_r as f64, 48, "OUTER"),
-            inner_loops: vec![CadContour2D::circle(0.0, 0.0, input_r_in as f64, 36, "BORE_H7_FINISH")],
+            inner_loops: vec![CadContour2D::circle(
+                0.0,
+                0.0,
+                input_r_in as f64,
+                36,
+                "BORE_H7_FINISH",
+            )],
             circular_holes: Vec::new(),
         };
         cam_mesh.append_translated(&thrust_spacer.to_tri_mesh(0.0, 0.0), [0.0, 0.0, 0.0]);
@@ -1039,91 +1161,151 @@ fn build_cycloidal_gearbox(
             z1_mm: disc1_z1 as f64,
             twist_rad: 0.0,
             axial_slices: 1,
-            outer: CadContour2D::circle(-c.eccentricity_mm as f64, 0.0, cam_journal_r as f64, 40, "OUTER"),
-            inner_loops: vec![CadContour2D::circle(0.0, 0.0, input_r_in as f64, 36, "BORE_H7_FINISH")],
+            outer: CadContour2D::circle(
+                -c.eccentricity_mm as f64,
+                0.0,
+                cam_journal_r as f64,
+                40,
+                "OUTER",
+            ),
+            inner_loops: vec![CadContour2D::circle(
+                0.0,
+                0.0,
+                input_r_in as f64,
+                36,
+                "BORE_H7_FINISH",
+            )],
             circular_holes: Vec::new(),
         };
         cam_mesh.append_translated(&lobe1.to_tri_mesh(0.0, 0.0), [0.0, 0.0, 0.0]);
         cam_layers.push(lobe1);
     }
 
-    let cam_cad = PartCadSpec {
-        unified_revolved: None,
-        stacked_solid: Some(StackedExtrusionsSolid {
-            name: "EccentricCam".to_string(),
-            layers: cam_layers,
-        }),
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: Vec::new(),
+    let cam_cad = if include_cad_specs {
+        Some(PartCadSpec::stacked(
+            StackedExtrusionsSolid {
+                name: "EccentricCam".to_string(),
+                layers: cam_layers,
+            },
+            Vec::new(),
+        ))
+    } else {
+        None
     };
 
-    // 2. Cycloidal Disc(s) with Epitrochoid Lobes & COTS Cam Bearing Bore (planet_or_cam_bearing.od_mm)
-    let cam_hole_r = 0.5 * cots.planet_or_cam_bearing.od_mm;
+    // 2. Cycloidal Disc(s) with Epitrochoid Lobes & unified Cam Bearing Bore + Output Pin Clearance
+    let cam_hole_r = 0.5 * cam_od_mm;
     let out_hole_circle_r = 0.5 * c.output_pin_circle_mm;
-    let out_hole_r = c.disc_output_hole_radius_mm().max(1.2);
+    let out_hole_r = c.disc_output_hole_radius_for_pin_mm(actual_pin_d).max(1.2);
     let out_holes_n = c.output_pin_count.clamp(3, 12) as usize;
 
-    let disc0_cad = cycloidal_disc_cad_part(c, cots, -1.0, disc0_z0, disc0_z1, "CycloidalDisc");
+    let disc0_cad = cycloidal_disc_cad_part_exact(
+        c,
+        cam_hole_r,
+        out_hole_r,
+        -1.0,
+        disc0_z0,
+        disc0_z1,
+        "CycloidalDisc",
+    );
     let disc0_outer_cad = disc0_cad.outer.clone();
     let disc0_mesh = disc0_cad.to_tri_mesh(0.0, 0.0);
 
     let (gear_pbr, gear_hex) = material_pbr_and_hex(design.gear_material, PartRole::PlanetGear);
+    let make_disc_dxf = |stem: &str, label: &str, outer_c: CadContour2D| DxfDrawingSpec {
+        file_stem: stem.to_string(),
+        title: format!(
+            "{} {} ({} Lobes, Cam Bore {:.2} mm for {})",
+            design.name,
+            label,
+            c.num_lobes,
+            cam_hole_r * 2.0,
+            cots.planet_or_cam_bearing.sku
+        ),
+        outer_contours: vec![outer_c],
+        inner_contours: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            cam_hole_r as f64,
+            48,
+            "BORE_H7_FINISH",
+        )],
+        hole_circles: (0..out_holes_n)
+            .map(|m| {
+                let a = (std::f32::consts::TAU * (m as f32) / (out_holes_n as f32)) as f64;
+                (
+                    (out_hole_circle_r as f64) * a.cos(),
+                    (out_hole_circle_r as f64) * a.sin(),
+                    out_hole_r as f64,
+                    "CUT_HOLES",
+                )
+            })
+            .collect(),
+        notes: vec![format!(
+            "Qty: {} ({}balanced 180 deg), Pin Circle R_p={:.2} mm, e={:.2} mm, Output Pin Clearance: +{:.2} mm radial",
+            disc_n,
+            if disc_n == 2 { "dual " } else { "" },
+            c.pin_circle_radius_mm,
+            c.eccentricity_mm,
+            CycloidalGearboxParams::OUTPUT_PIN_RADIAL_CLEARANCE_MM
+        )],
+    };
     let mut disc_submeshes = Vec::new();
-    let disc_cad_spec = PartCadSpec {
-        unified_revolved: None,
-        stacked_solid: None,
-        extrusions: vec![disc0_cad],
-        revolutions: Vec::new(),
-        dxf_drawings: vec![DxfDrawingSpec {
-            file_stem: "cycloidal_disc_wire_edm".to_string(),
-            title: format!(
-                "{} Cycloidal Disc ({} Lobes, Cam Bore {:.2} mm for {})",
-                design.name, c.num_lobes, cam_hole_r * 2.0, cots.planet_or_cam_bearing.sku
-            ),
-            outer_contours: vec![disc0_outer_cad],
-            inner_contours: vec![CadContour2D::circle(0.0, 0.0, cam_hole_r as f64, 48, "BORE_H7_FINISH")],
-            hole_circles: (0..out_holes_n)
-                .map(|m| {
-                    let a = (std::f32::consts::TAU * (m as f32) / (out_holes_n as f32)) as f64;
-                    (
-                        (out_hole_circle_r as f64) * a.cos(),
-                        (out_hole_circle_r as f64) * a.sin(),
-                        out_hole_r as f64,
-                        "CUT_HOLES",
-                    )
-                })
-                .collect(),
-            notes: vec![format!(
-                "Qty: {} ({}balanced 180 deg), Pin Circle R_p={:.2} mm, e={:.2} mm",
-                disc_n,
-                if disc_n == 2 { "dual " } else { "" },
-                c.pin_circle_radius_mm,
-                c.eccentricity_mm
+    let disc_cad_spec = if include_cad_specs {
+        Some(PartCadSpec::extrusions(
+            vec![disc0_cad],
+            vec![make_disc_dxf(
+                "cycloidal_disc_wire_edm",
+                "Cycloidal Disc A (0 deg)",
+                disc0_outer_cad,
             )],
-        }],
+        ))
+    } else {
+        None
     };
     if disc_n == 2 {
         let disc1_z0 = disc0_z1 + disc_gap;
         let disc1_z1 = disc1_z0 + disc_t;
-        let disc1_cad = cycloidal_disc_cad_part(c, cots, 1.0, disc1_z0, disc1_z1, "CycloidalDisc_B");
+        let disc1_cad = cycloidal_disc_cad_part_exact(
+            c,
+            cam_hole_r,
+            out_hole_r,
+            1.0,
+            disc1_z0,
+            disc1_z1,
+            "CycloidalDisc_B",
+        );
+        let disc1_outer_cad = disc1_cad.outer.clone();
         let disc1_mesh = disc1_cad.to_tri_mesh(0.0, 0.0);
+        let disc1_spec = if include_cad_specs {
+            Some(PartCadSpec::extrusions(
+                vec![disc1_cad],
+                vec![make_disc_dxf(
+                    "cycloidal_disc_b_wire_edm",
+                    "Cycloidal Disc B (180 deg)",
+                    disc1_outer_cad,
+                )],
+            ))
+        } else {
+            None
+        };
         disc_submeshes.push(SubMesh {
             label: "Cycloidal Disc B (180°)".to_string(),
             mesh: disc1_mesh,
             pbr: gear_pbr,
             hex_color: gear_hex.clone(),
+            cad_spec: disc1_spec,
+            attach_role: Some(PartRole::PlanetGear),
+            orbit_index: Some(1),
+            xray_shell: false,
         });
     }
 
     // 3. Monolithic Motor+Bearing Housing Barrel & Nested Scalloped Pin-Pocket Ring Insert + COTS Rollers
-    let out_brg_or = 0.5 * cots.main_output_bearing.od_mm;
-    let ring_pocket_r = housing_inner_r
-        .max(out_brg_or + 1.2)
-        .max(c.pin_circle_radius_mm + c.roller_radius_mm + 1.4);
-    let insert_or = (ring_pocket_r - 0.14).max(c.pin_circle_radius_mm + c.roller_radius_mm + 0.6);
+    let ring_pocket_r = env.ring_pocket_r;
+    let insert_or = env.insert_or;
 
-    let (mut barrel_mesh, barrel_cad) = build_motor_housing_barrel(
+    let (mut barrel_mesh, mut barrel_cad) = build_motor_housing_barrel(
         design,
         cots,
         z_endbell_top,
@@ -1139,11 +1321,13 @@ fn build_cycloidal_gearbox(
     );
 
     let ring_outer_c = circle_contour(insert_or, 96);
-    let pocket_inner = cycloidal_pin_pocket_inner_contour(c, c.pin_circle_radius_mm, c.roller_radius_mm);
-    let ring_cad_holes = if design.manufacturing.split_ring_housing {
-        ring_insert_pin_holes(design, cots, c.pin_circle_radius_mm + c.roller_radius_mm, insert_or)
+    let pocket_inner =
+        cycloidal_pin_pocket_inner_contour(c, c.pin_circle_radius_mm, c.roller_radius_mm);
+    let ring_cad_holes = ring_insert_pin_holes(env.ring_insert_dowels);
+    let insert_outer_layer = if design.manufacturing.split_ring_housing {
+        "CUT_OUTER"
     } else {
-        Vec::new()
+        "SEAM_JOIN"
     };
 
     let insert_cad_part = ExtrudedCadPart {
@@ -1152,7 +1336,7 @@ fn build_cycloidal_gearbox(
         z1_mm: z_gear_top as f64,
         twist_rad: 0.0,
         axial_slices: 1,
-        outer: CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, "CUT_OUTER"),
+        outer: CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, insert_outer_layer),
         inner_loops: vec![CadContour2D::from_vec2(&pocket_inner, "CUT_OUTER")],
         circular_holes: ring_cad_holes.clone(),
     };
@@ -1190,7 +1374,14 @@ fn build_cycloidal_gearbox(
         let a = a_deg.to_radians();
         let px = c.pin_circle_radius_mm * a.cos();
         let py = c.pin_circle_radius_mm * a.sin();
-        let pin = solid_cylinder(px, py, c.roller_radius_mm, z_gear_bot + 0.1, z_gear_top - 0.1, 18);
+        let pin = solid_cylinder(
+            px,
+            py,
+            c.roller_radius_mm,
+            z_gear_bot + 0.1,
+            z_gear_top - 0.1,
+            18,
+        );
         ring_rollers_mesh.append_translated(&pin, [0.0, 0.0, 0.0]);
     }
 
@@ -1201,19 +1392,21 @@ fn build_cycloidal_gearbox(
     let carrier_id_r = (0.5 * c.input_bore_mm + 4.0)
         .min(carrier_od_r - 4.0)
         .max(4.0);
-    let (output_flange_mesh, cots_pins_mesh, output_cad) = build_perforated_output_stage(
-        design,
-        cots,
-        carrier_id_r,
-        carrier_od_r,
-        out_hole_circle_r,
-        out_holes_n as u32,
-        z_gear_bot + 0.15,
-        z_carrier_top - 0.15,
-        z_carrier_bot,
-        z_carrier_top,
-        0.0,
-    );
+    let (output_flange_mesh, cots_pins_mesh, output_bolt_positions, output_cad) =
+        build_perforated_output_stage(
+            design,
+            cots,
+            carrier_id_r,
+            carrier_od_r,
+            out_hole_circle_r,
+            out_holes_n as u32,
+            Some(actual_pin_d),
+            z_gear_bot + 0.15,
+            z_carrier_top - 0.15,
+            z_carrier_bot,
+            z_carrier_top,
+            0.0,
+        );
 
     let (cam_pbr, cam_hex) = material_pbr_and_hex(design.gear_material, PartRole::SunGear);
     let (housing_pbr, housing_hex) =
@@ -1224,61 +1417,80 @@ fn build_cycloidal_gearbox(
         material_pbr_and_hex(design.carrier_material, PartRole::PlanetCarrier);
 
     let (insert_part, barrel_submeshes) = if design.manufacturing.split_ring_housing {
-        let insert_cad = PartCadSpec {
-            unified_revolved: None,
-            stacked_solid: None,
-            extrusions: vec![insert_cad_part],
-            revolutions: Vec::new(),
-            dxf_drawings: vec![DxfDrawingSpec {
-                file_stem: "pin_ring_wire_edm".to_string(),
-                title: format!(
-                    "{} Cycloidal Pin Ring ({} Pins Ø{:.2} @ R{:.2} mm)",
-                    design.name, c.pin_count, c.roller_radius_mm * 2.0, c.pin_circle_radius_mm
-                ),
-                outer_contours: vec![CadContour2D::circle(0.0, 0.0, insert_or as f64, 96, "CUT_OUTER")],
-                inner_contours: vec![CadContour2D::from_vec2(&pocket_inner, "CUT_OUTER")],
-                hole_circles: ring_cad_holes
-                    .iter()
-                    .map(|ch| (ch.cx_mm, ch.cy_mm, ch.radius_mm, "CUT_HOLES"))
-                    .collect(),
-                notes: vec![format!("Ring Pins: {}x hardened steel Ø{:.2} mm rollers", c.pin_count, c.roller_radius_mm * 2.0)],
-            }],
+        let insert_cad = if include_cad_specs {
+            Some(PartCadSpec::extrusions(
+                vec![insert_cad_part],
+                vec![DxfDrawingSpec {
+                    file_stem: "pin_ring_wire_edm".to_string(),
+                    title: format!(
+                        "{} Cycloidal Pin Ring ({} Pins Ø{:.2} @ R{:.2} mm)",
+                        design.name,
+                        c.pin_count,
+                        c.roller_radius_mm * 2.0,
+                        c.pin_circle_radius_mm
+                    ),
+                    outer_contours: vec![CadContour2D::circle(
+                        0.0,
+                        0.0,
+                        insert_or as f64,
+                        96,
+                        "CUT_OUTER",
+                    )],
+                    inner_contours: vec![CadContour2D::from_vec2(&pocket_inner, "CUT_OUTER")],
+                    hole_circles: ring_cad_holes
+                        .iter()
+                        .map(|ch| (ch.cx_mm, ch.cy_mm, ch.radius_mm, "CUT_HOLES"))
+                        .collect(),
+                    notes: vec![format!(
+                        "Ring Pins: {}x hardened steel Ø{:.2} mm rollers",
+                        c.pin_count,
+                        c.roller_radius_mm * 2.0
+                    )],
+                }],
+            ))
+        } else {
+            None
         };
         let sub = if ring_rollers_mesh.positions.is_empty() {
             Vec::new()
         } else {
-            vec![SubMesh {
-                label: "COTS Ring Rollers".to_string(),
-                mesh: ring_rollers_mesh,
-                pbr: pin_pbr,
-                hex_color: pin_hex,
-            }]
+            vec![SubMesh::new(
+                "COTS Ring Rollers",
+                ring_rollers_mesh,
+                pin_pbr,
+                pin_hex,
+            )]
         };
         (
             Some(GeneratedPart {
                 role: PartRole::RingGearInsert,
-                name: PartRole::RingGearInsert.display_name_for(design).to_string(),
+                name: PartRole::RingGearInsert
+                    .display_name_for(design)
+                    .to_string(),
                 mesh: insert_mesh,
                 pbr: insert_pbr,
                 hex_color: insert_hex,
                 printable_for_stl: true,
                 fab_note: fab_gear_note,
-                cad_spec: Some(insert_cad),
+                cad_spec: insert_cad,
                 submeshes: sub,
             }),
             Vec::new(),
         )
     } else {
         barrel_mesh.append_translated(&insert_mesh, [0.0, 0.0, 0.0]);
+        if let CadBody::UnifiedRevolved(ref mut uni) = barrel_cad.body {
+            uni.extra_extrusions.push(insert_cad_part);
+        }
         let sub = if ring_rollers_mesh.positions.is_empty() {
             Vec::new()
         } else {
-            vec![SubMesh {
-                label: "COTS Ring Rollers".to_string(),
-                mesh: ring_rollers_mesh,
-                pbr: pin_pbr,
-                hex_color: pin_hex,
-            }]
+            vec![SubMesh::new(
+                "COTS Ring Rollers",
+                ring_rollers_mesh,
+                pin_pbr,
+                pin_hex,
+            )]
         };
         (None, sub)
     };
@@ -1292,7 +1504,7 @@ fn build_cycloidal_gearbox(
             hex_color: cam_hex,
             printable_for_stl: true,
             fab_note: fab_gear_note,
-            cad_spec: Some(cam_cad),
+            cad_spec: cam_cad,
             submeshes: Vec::new(),
         },
         reduction_part: GeneratedPart {
@@ -1303,7 +1515,7 @@ fn build_cycloidal_gearbox(
             hex_color: gear_hex,
             printable_for_stl: true,
             fab_note: fab_gear_note,
-            cad_spec: Some(disc_cad_spec),
+            cad_spec: disc_cad_spec,
             submeshes: disc_submeshes,
         },
         housing_part: GeneratedPart {
@@ -1318,7 +1530,11 @@ fn build_cycloidal_gearbox(
             } else {
                 "CNC Lathe + 3-Axis Mill"
             },
-            cad_spec: Some(barrel_cad),
+            cad_spec: if include_cad_specs {
+                Some(barrel_cad)
+            } else {
+                None
+            },
             submeshes: barrel_submeshes,
         },
         insert_part,
@@ -1330,14 +1546,19 @@ fn build_cycloidal_gearbox(
             hex_color: carrier_hex,
             printable_for_stl: true,
             fab_note: if design.manufacturing.fabrication_process.is_printed() {
-                "3D Print + Ream m6 Pin Bores"
+                "3D Print + Ream M7 Pin Bores"
             } else {
-                "CNC Mill + H7/m6 Pin Ream"
+                "CNC Mill + H7/M7 Pin Ream"
             },
-            cad_spec: Some(output_cad),
+            cad_spec: if include_cad_specs {
+                Some(output_cad)
+            } else {
+                None
+            },
             submeshes: Vec::new(),
         },
         cots_pins_mesh,
+        output_bolt_positions,
         ring_pocket_r,
         carrier_od_r,
         carrier_id_r,
@@ -1350,19 +1571,16 @@ fn build_cycloidal_gearbox(
     }
 }
 
-/// Shared exact CAD solid builder for a single cycloidal disc (`Disc A`: `phase_sign = -1.0`,
-/// `Disc B`: `phase_sign = 1.0`), reused across 3D assembly, compensated STL, and STEP assembly exports.
-pub fn cycloidal_disc_cad_part(
+fn cycloidal_disc_cad_part_exact(
     c: &CycloidalGearboxParams,
-    cots: &ResolvedCotsBom,
+    cam_hole_r: f32,
+    out_hole_r: f32,
     phase_sign: f32,
     z0: f32,
     z1: f32,
     tag: &str,
 ) -> ExtrudedCadPart {
-    let cam_hole_r = 0.5 * cots.planet_or_cam_bearing.od_mm;
     let out_hole_circle_r = 0.5 * c.output_pin_circle_mm;
-    let out_hole_r = c.disc_output_hole_radius_mm().max(1.2);
     let out_holes_n = c.output_pin_count.clamp(3, 12) as usize;
     let outer_pts = cycloidal_disc_outer_profile(c, phase_sign, 14);
     let mut holes = Vec::with_capacity(out_holes_n);
@@ -1374,7 +1592,7 @@ pub fn cycloidal_disc_cad_part(
             out_hole_r as f64,
             20,
             format!("Output Pin Bore #{}", m + 1),
-            "H7",
+            "H8",
         ));
     }
     ExtrudedCadPart {
@@ -1384,7 +1602,32 @@ pub fn cycloidal_disc_cad_part(
         twist_rad: 0.0,
         axial_slices: 1,
         outer: CadContour2D::from_vec2(&outer_pts, "CUT_OUTER"),
-        inner_loops: vec![CadContour2D::circle(0.0, 0.0, cam_hole_r as f64, 48, "BORE_H7_FINISH")],
+        inner_loops: vec![CadContour2D::circle(
+            0.0,
+            0.0,
+            cam_hole_r as f64,
+            48,
+            "BORE_H7_FINISH",
+        )],
         circular_holes: holes,
     }
+}
+
+/// Shared exact CAD solid builder for a single cycloidal disc (`Disc A`: `phase_sign = -1.0`,
+/// `Disc B`: `phase_sign = 1.0`), reused across 3D assembly, compensated STL, and STEP assembly exports.
+pub fn cycloidal_disc_cad_part(
+    design: &ActuatorDesign,
+    c: &CycloidalGearboxParams,
+    cots: &ResolvedCotsBom,
+    phase_sign: f32,
+    z0: f32,
+    z1: f32,
+    tag: &str,
+) -> ExtrudedCadPart {
+    let (cam_od_mm, _, actual_pin_d) = design.resolved_cycloidal_fit(c, cots);
+    let cam_hole_r = 0.5 * cam_od_mm;
+    let out_hole_r = c
+        .disc_output_hole_radius_for_pin_mm(actual_pin_d)
+        .max(1.2);
+    cycloidal_disc_cad_part_exact(c, cam_hole_r, out_hole_r, phase_sign, z0, z1, tag)
 }

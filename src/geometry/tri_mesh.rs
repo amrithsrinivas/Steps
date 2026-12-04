@@ -45,6 +45,8 @@ impl TriMesh {
 
     /// Append another watertight mesh with an optional translation offset in mm.
     pub fn append_translated(&mut self, other: &TriMesh, offset_mm: [f32; 3]) {
+        self.positions.reserve(other.positions.len());
+        self.indices.reserve(other.indices.len());
         let base = self.positions.len() as u32;
         for p in &other.positions {
             self.positions.push([
@@ -138,49 +140,80 @@ impl TriMesh {
     }
 
     /// Convert Z-up millimeter CAD mesh into a Y-up meter Bevy Mesh with crease-split normals.
-    /// Transform (x, y, z)_mm -> (x, z, -y) * 0.001_m preserves right-handed winding (det = +1).
+    /// Transform `(x, y, z)_mm -> (x, z, -y) * 0.001_m` preserves right-handed winding (`det = +1`).
+    /// Uses a 2-pass flat CSR vertex-to-face adjacency array (zero per-vertex heap allocations),
+    /// pre-transforms vertices once, and emits compact `Indices::U16` whenever vertex count <= 65535.
     pub fn to_bevy_mesh(&self, crease_angle_deg: f32) -> Mesh {
         let cos_threshold = crease_angle_deg.to_radians().cos();
+        let n_verts = self.positions.len();
+        let n_tris = self.indices.len();
 
-        let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); self.positions.len()];
-        let mut face_normals: Vec<Vec3A> = Vec::with_capacity(self.indices.len());
+        // Single cad_to_bevy pass over unique input vertices
+        let bevy_pos: Vec<Vec3> = self.positions.iter().copied().map(cad_to_bevy).collect();
 
-        for (f_idx, tri) in self.indices.iter().enumerate() {
-            let p0 = cad_to_bevy(self.positions[tri[0] as usize]);
-            let p1 = cad_to_bevy(self.positions[tri[1] as usize]);
-            let p2 = cad_to_bevy(self.positions[tri[2] as usize]);
+        // Pass 1: face normals + per-vertex incident face counts
+        let mut counts = vec![0u32; n_verts];
+        let mut face_normals: Vec<Vec3A> = Vec::with_capacity(n_tris);
+        for tri in &self.indices {
+            let i0 = tri[0] as usize;
+            let i1 = tri[1] as usize;
+            let i2 = tri[2] as usize;
+            let p0 = bevy_pos[i0];
+            let p1 = bevy_pos[i1];
+            let p2 = bevy_pos[i2];
             let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
             face_normals.push(n.into());
-            vert_faces[tri[0] as usize].push(f_idx);
-            vert_faces[tri[1] as usize].push(f_idx);
-            vert_faces[tri[2] as usize].push(f_idx);
+            counts[i0] += 1;
+            counts[i1] += 1;
+            counts[i2] += 1;
         }
 
-        let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
-        let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
-        let mut out_indices: Vec<u32> = Vec::with_capacity(self.indices.len() * 3);
-        let mut vert_cache: HashMap<(u32, [i16; 3]), u32> =
-            HashMap::with_capacity(self.positions.len() * 2);
+        // Prefix sum -> flat CSR offsets & adjacency buffer
+        let mut offsets = Vec::with_capacity(n_verts + 1);
+        let mut running = 0u32;
+        for &c in &counts {
+            offsets.push(running);
+            running += c;
+        }
+        offsets.push(running);
+
+        let mut cursor = offsets[..n_verts].to_vec();
+        let mut adj = vec![0u32; running as usize];
+        for (f_idx, tri) in self.indices.iter().enumerate() {
+            let f_u32 = f_idx as u32;
+            for &v_idx in tri {
+                let slot = &mut cursor[v_idx as usize];
+                adj[*slot as usize] = f_u32;
+                *slot += 1;
+            }
+        }
+
+        let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(n_verts * 2);
+        let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(n_verts * 2);
+        let mut out_indices: Vec<u32> = Vec::with_capacity(n_tris * 3);
+        let mut vert_cache: HashMap<(u32, [i16; 3]), u32> = HashMap::with_capacity(n_verts * 2);
 
         for (f_idx, tri) in self.indices.iter().enumerate() {
             let fn_curr = face_normals[f_idx];
             for &v_idx in tri {
+                let v = v_idx as usize;
+                let start = offsets[v] as usize;
+                let end = offsets[v + 1] as usize;
                 let mut accum = Vec3A::ZERO;
-                for &adj_idx in &vert_faces[v_idx as usize] {
-                    let fn_adj = face_normals[adj_idx];
+                for &adj_idx in &adj[start..end] {
+                    let fn_adj = face_normals[adj_idx as usize];
                     if fn_curr.dot(fn_adj) >= cos_threshold {
                         accum += fn_adj;
                     }
                 }
-                let n = accum.normalize_or(fn_curr);
+                let n = accum.normalize_or(fn_curr.normalize_or(Vec3A::Y));
                 let qn = [
                     (n.x * 1024.0).round() as i16,
                     (n.y * 1024.0).round() as i16,
                     (n.z * 1024.0).round() as i16,
                 ];
                 let out_idx = *vert_cache.entry((v_idx, qn)).or_insert_with(|| {
-                    let p_mm = self.positions[v_idx as usize];
-                    let p = cad_to_bevy(p_mm);
+                    let p = bevy_pos[v];
                     let new_id = out_positions.len() as u32;
                     out_positions.push([p.x, p.y, p.z]);
                     out_normals.push([n.x, n.y, n.z]);
@@ -194,9 +227,15 @@ impl TriMesh {
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         );
+        let use_u16 = out_positions.len() <= u16::MAX as usize;
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_normals);
-        mesh.insert_indices(Indices::U32(out_indices));
+        if use_u16 {
+            let idx16: Vec<u16> = out_indices.into_iter().map(|i| i as u16).collect();
+            mesh.insert_indices(Indices::U16(idx16));
+        } else {
+            mesh.insert_indices(Indices::U32(out_indices));
+        }
         mesh
     }
 }

@@ -90,6 +90,61 @@ pub fn solve_assembly_kinematics(design: &ActuatorDesign, motor_angle_rad: f32) 
     }
 }
 
+/// Interpolate an assembly pose during a smooth reset transition back to zero angle,
+/// keeping all planetary/cycloidal orbit math centralized in `sim::kinematics`.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_reset_pose(
+    design: &ActuatorDesign,
+    remain: f32,
+    exact_kinematic: bool,
+    start_output_angle_rad: f32,
+    start_input_wrapped: f32,
+    start_output_wrapped: f32,
+    start_rotor_wrapped: f32,
+    start_element_spin_deltas: &[f32],
+) -> AssemblyPose {
+    if exact_kinematic {
+        let out_ang = start_output_angle_rad * remain;
+        solve_assembly_kinematics(design, motor_angle_for_output_angle(design, out_ang))
+    } else {
+        let mut pose = solve_assembly_kinematics(design, 0.0);
+        let output_angle = start_output_wrapped * remain;
+        let input_angle = start_input_wrapped * remain;
+        match &design.gearbox {
+            GearboxSpec::Planetary(g) => {
+                let orbit_r = g.carrier_orbit_radius_mm();
+                let n_p = g.num_planets.max(1);
+                for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
+                    let phi_k = std::f32::consts::TAU * (k as f32) / (n_p as f32);
+                    let orbit_angle = output_angle + phi_k;
+                    elem.orbit_angle_rad = orbit_angle;
+                    elem.x_mm = orbit_r * orbit_angle.cos();
+                    elem.y_mm = orbit_r * orbit_angle.sin();
+                    if let Some(&delta) = start_element_spin_deltas.get(k) {
+                        elem.world_spin_rad += delta * remain;
+                    }
+                }
+            }
+            GearboxSpec::Cycloidal(c) => {
+                let e = c.eccentricity_mm;
+                for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
+                    let ecc_ang = input_angle + (k as f32) * std::f32::consts::PI;
+                    elem.orbit_angle_rad = ecc_ang;
+                    elem.x_mm = e * ecc_ang.cos();
+                    elem.y_mm = e * ecc_ang.sin();
+                    if let Some(&delta) = start_element_spin_deltas.get(k) {
+                        elem.world_spin_rad += delta * remain;
+                    }
+                }
+            }
+        }
+        pose.input_angle_rad = input_angle;
+        pose.output_angle_rad = output_angle;
+        pose.rotor_angle_rad = start_rotor_wrapped * remain;
+        pose
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,20 +167,19 @@ mod tests {
         let GearboxSpec::Planetary(g) = &design.gearbox else {
             panic!("expected planetary preset");
         };
-        let r_s = g.sun_pitch_radius_mm();
-        let r_p = g.planet_pitch_radius_mm();
+        let (r_ws, r_wp, _r_wr) = g.working_pitch_radii_mm();
         let r_c = g.carrier_orbit_radius_mm();
 
-        // Ring pitch point velocity (fixed ring => 0): v_center + omega_p_world * r_p == 0
-        let v_ring_contact = r_c * omega_c + omega_p_world * r_p;
+        // Ring pitch point velocity (fixed ring => 0): v_center + omega_p_world * r_wp == 0
+        let v_ring_contact = r_c * omega_c + omega_p_world * r_wp;
         assert!(
             v_ring_contact.abs() < 1e-2,
             "Ring contact slip velocity too large: {v_ring_contact}"
         );
 
-        // Sun pitch point velocity: r_s * omega_s == r_c * omega_c - omega_p_world * r_p
-        let v_sun = r_s * omega_s;
-        let v_planet_at_sun = r_c * omega_c - omega_p_world * r_p;
+        // Sun pitch point velocity: r_ws * omega_s == r_c * omega_c - omega_p_world * r_wp
+        let v_sun = r_ws * omega_s;
+        let v_planet_at_sun = r_c * omega_c - omega_p_world * r_wp;
         assert!(
             (v_sun - v_planet_at_sun).abs() < 1e-2,
             "Sun-planet pitch velocity mismatch: {v_sun} vs {v_planet_at_sun}"

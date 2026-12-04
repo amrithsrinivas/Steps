@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use crate::design::{ActuatorDesign, ValidationReport, validate_design};
 
-use super::analytics::{PerformanceSummary, analyze_performance};
+use super::analytics::{PerformanceSummary, analyze_performance_with_report};
 use super::kinematics::{AssemblyPose, motor_angle_for_output_angle, solve_assembly_kinematics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,13 +130,26 @@ impl TestbenchState {
         }
     }
 
-    /// Advance dynamics by `dt_s` using 1 ms internal substeps for stiff PD stability.
+    pub fn current_target_vel_rad_s(&self) -> f32 {
+        match self.mode {
+            TestbenchMode::SineTracking => {
+                let omega_f = std::f32::consts::TAU * self.sine_freq_hz;
+                self.sine_amp_deg.to_radians() * omega_f * (omega_f * self.sim_time_s as f32).cos()
+            }
+            TestbenchMode::KinematicPreview => {
+                self.preview_output_rpm * std::f32::consts::TAU / 60.0
+            }
+            TestbenchMode::StepResponse | TestbenchMode::TorquePulse => 0.0,
+        }
+    }
+
+    /// Advance dynamics by `dt_s` using adaptive stability-bounded substeps and coupled R(T).
     pub fn step(&mut self, design: &ActuatorDesign, dt_s: f32) {
         if !self.playing || dt_s <= 0.0 {
             return;
         }
         let report = validate_design(design);
-        let perf = analyze_performance(design, self.ambient_temp_c);
+        let perf = analyze_performance_with_report(design, &report, self.ambient_temp_c);
         self.step_with_summary(design, &report, &perf, dt_s);
     }
 
@@ -152,20 +165,32 @@ impl TestbenchState {
             return;
         }
 
-        let ratio = perf.gear_ratio;
-        let kt_out = perf.kt_output_nm_per_a.max(1e-4);
-        let ke = design.motor.ke_v_per_rad_s();
-        let r_ll = design.motor.line_resistance_ohm().max(0.01);
-        let v_bus = design.motor.bus_voltage_v;
-        let i_peak = design.motor.peak_current_a;
+        let m = &design.motor;
+        let ratio = perf.gear_ratio.max(1.0);
+        let eff = perf.gearbox_efficiency.clamp(0.5, 0.99);
+        let kt_motor = perf.kt_motor_nm_per_a.max(1e-4);
+        let kt_out_motoring = kt_motor * ratio * eff;
+        let kt_out_regen = kt_motor * ratio / eff;
+        let i_peak = m.peak_current_a.max(0.5);
         let j_total = (report.mass.reflected_inertia_kg_m2 + self.load_inertia_kg_m2).max(1e-4);
         let viscous = 0.025_f32;
 
-        let substeps = ((dt_s / 0.001).ceil() as usize).clamp(1, 50);
+        // Stability-bounded adaptive substep step size `h`:
+        // Require h <= min(1 ms, 0.25 * J / (kd + viscous), 0.25 * sqrt(J / kp))
+        // so low-inertia / high-gain PD loops stay strictly stable without divergence.
+        let h_damp = 0.25 * j_total / (self.kd_nm_per_rad_s.abs() + viscous).max(1e-3);
+        let h_stiff = 0.25 * (j_total / self.kp_nm_per_rad.abs().max(1e-3)).sqrt();
+        let h_max = 0.001_f32.min(h_damp).min(h_stiff).max(2e-5);
+        let substeps = ((dt_s / h_max).ceil() as usize).clamp(1, 2000);
         let h = dt_s / substeps as f32;
+
+        // Rough speed-dependent iron/core loss coefficient (scales with electrical frequency^1.5)
+        let pole_pairs = m.pole_pairs.max(1) as f32;
+        let stator_mass_kg = (report.mass.stator_g * 1e-3).max(0.02);
 
         for _ in 0..substeps {
             self.sim_time_s += h as f64;
+            let temp_c = self.winding_temp_c;
 
             match self.mode {
                 TestbenchMode::KinematicPreview => {
@@ -173,45 +198,96 @@ impl TestbenchState {
                     self.output_vel_rad_s = target_vel;
                     self.output_angle_rad += target_vel * h;
                     let drag = self.load_torque_nm + viscous * target_vel;
-                    self.current_a = (drag / kt_out).clamp(-i_peak, i_peak);
-                    self.output_torque_nm = self.current_a * kt_out;
+                    let kt_eff = if drag * target_vel >= 0.0 {
+                        kt_out_motoring
+                    } else {
+                        kt_out_regen
+                    };
+                    self.current_a = (drag / kt_eff).clamp(-i_peak, i_peak);
+                    self.output_torque_nm = self.current_a * kt_eff;
                 }
                 TestbenchMode::StepResponse | TestbenchMode::SineTracking => {
                     let target_rad = self.current_target_rad();
+                    let target_vel = self.current_target_vel_rad_s();
                     let err = target_rad - self.output_angle_rad;
-                    let cmd_torque = self.kp_nm_per_rad * err - self.kd_nm_per_rad_s * self.output_vel_rad_s;
-                    let cmd_i = (cmd_torque / kt_out).clamp(-i_peak, i_peak);
+                    let vel_err = target_vel - self.output_vel_rad_s;
+                    let cmd_torque = self.kp_nm_per_rad * err + self.kd_nm_per_rad_s * vel_err;
+                    let motoring_cmd = cmd_torque * self.output_vel_rad_s >= 0.0;
+                    let kt_cmd = if motoring_cmd {
+                        kt_out_motoring
+                    } else {
+                        kt_out_regen
+                    };
+                    let cmd_i = (cmd_torque / kt_cmd).clamp(-i_peak, i_peak);
 
-                    // Bus voltage limit envelope against back-EMF
+                    // Exact SVPWM voltage circle at current winding temperature T and motor speed:
+                    // Preserves passive overspeed regenerative braking when |E| > V_bus / sqrt(3).
                     let motor_omega = self.output_vel_rad_s * ratio;
-                    let back_emf = ke * motor_omega;
-                    let i_pos_max = ((v_bus - back_emf) / r_ll).max(0.0).min(i_peak);
-                    let i_neg_min = ((-v_bus - back_emf) / r_ll).min(0.0).max(-i_peak);
-                    let actual_i = cmd_i.clamp(i_neg_min, i_pos_max);
+                    let (v_imin, v_imax) = m.voltage_limited_iq_bounds(motor_omega, temp_c);
+                    let mut i_lo = v_imin.max(-i_peak);
+                    let mut i_hi = v_imax.min(i_peak);
+                    if i_lo > i_hi {
+                        // Overspeed beyond peak current envelope: clamp to voltage-ellipse center
+                        let regen_i = (0.5 * (v_imin + v_imax)).clamp(-i_peak, i_peak);
+                        i_lo = regen_i;
+                        i_hi = regen_i;
+                    }
+                    let mut actual_i = cmd_i.clamp(i_lo, i_hi);
 
-                    let em_torque = actual_i * kt_out;
-                    let accel = (em_torque - self.load_torque_nm - viscous * self.output_vel_rad_s) / j_total;
-                    self.output_vel_rad_s += accel * h;
+                    // Cap active regenerative braking power to protect DC bus against overvoltage
+                    // (allow up to 0.75 * V_bus * I_peak bus regen while preserving passive overspeed clamping)
+                    if actual_i * self.output_vel_rad_s < 0.0 && motor_omega.abs() > 1.0 {
+                        let max_regen_power_w = 0.75 * m.bus_voltage_v.max(6.0) * i_peak;
+                        let i_regen_bus_cap = (max_regen_power_w
+                            / (kt_motor * motor_omega.abs()).max(1e-3))
+                        .clamp(0.5, i_peak);
+                        // Do not violate passive diode overspeed bound [i_lo, i_hi]
+                        let capped = actual_i.clamp(-i_regen_bus_cap, i_regen_bus_cap);
+                        actual_i = capped.clamp(i_lo, i_hi);
+                    }
+
+                    // Power-flow asymmetric gearbox efficiency:
+                    // Motoring (I * omega >= 0) loses friction (tau = I * Kt * N * eta);
+                    // Braking/regenerating (I * omega < 0) is assisted by gearbox friction (tau = I * Kt * N / eta).
+                    let em_torque = if actual_i * self.output_vel_rad_s >= 0.0 {
+                        actual_i * kt_out_motoring
+                    } else {
+                        actual_i * kt_out_regen
+                    };
+
+                    // Semi-implicit velocity step with viscous damping treated implicitly for extra stability
+                    let denom = 1.0 + (viscous * h) / j_total;
+                    let next_vel = (self.output_vel_rad_s
+                        + ((em_torque - self.load_torque_nm) / j_total) * h)
+                        / denom;
+                    self.output_vel_rad_s = next_vel;
                     self.output_angle_rad += self.output_vel_rad_s * h;
                     self.current_a = actual_i;
                     self.output_torque_nm = em_torque;
                 }
                 TestbenchMode::TorquePulse => {
-                    // Locked-rotor / high-load torque pulse test
-                    let cmd_i = self.pulse_current_a.clamp(-i_peak, i_peak);
+                    // Locked-rotor / dyno torque pulse respecting SVPWM stall voltage limit at R_ph(T)
+                    let i_stall = m.max_motoring_iq_a(0.0, temp_c);
+                    let i_cap = i_peak.min(i_stall);
+                    let cmd_i = self.pulse_current_a.clamp(-i_cap, i_cap);
                     self.current_a = cmd_i;
-                    self.output_torque_nm = cmd_i * kt_out;
-                    // Rotor held against test dyno with tiny compliance oscillation
+                    self.output_torque_nm = cmd_i * kt_out_motoring - self.load_torque_nm;
+                    // Rotor held against test dyno with tiny compliance decay
                     self.output_vel_rad_s *= (-20.0 * h).exp();
                 }
             }
 
-            // Thermal ODE: C_th * dT/dt = P_cu - (T - T_amb) / R_th
-            let p_cu = 1.5 * self.current_a * self.current_a * design.motor.phase_resistance_ohm;
-            let cooling = (self.winding_temp_c - self.ambient_temp_c)
-                / design.motor.thermal_resistance_c_per_w.max(0.1);
-            let d_temp = (p_cu - cooling) / design.motor.thermal_capacitance_j_per_c.max(1.0);
-            self.winding_temp_c += d_temp * h;
+            // Coupled Thermal ODE: C_th * dT/dt = P_cu(T) + P_fe(omega) - (T - T_amb) / R_th
+            let p_cu = m.copper_loss_w_at_temp(self.current_a, temp_c);
+            let elec_hz =
+                (self.output_vel_rad_s.abs() * ratio * pole_pairs) / std::f32::consts::TAU;
+            // M19 0.35mm core loss ~ 4 W/kg at 400 Hz, B~1.2T -> scales as (f / 400)^1.5
+            let p_fe = stator_mass_kg * 4.0 * (elec_hz / 400.0).powf(1.5);
+            let r_th = m.thermal_resistance_c_per_w.max(0.1);
+            let c_th = m.thermal_capacitance_j_per_c.max(1.0);
+            let cooling = (self.winding_temp_c - self.ambient_temp_c) / r_th;
+            let d_temp = (p_cu + p_fe - cooling) / c_th;
+            self.winding_temp_c = (self.winding_temp_c + d_temp * h).clamp(-40.0, 500.0);
 
             // Record sample at 100 Hz
             self.sample_accum_s += h as f64;
@@ -259,7 +335,10 @@ mod tests {
         }
 
         let err_deg = (tb.output_angle_rad.to_degrees() - 90.0).abs();
-        assert!(err_deg < 2.0, "Step response did not converge: err={err_deg} deg");
+        assert!(
+            err_deg < 2.0,
+            "Step response did not converge: err={err_deg} deg"
+        );
         assert!(!tb.history.is_empty());
 
         // Now test TorquePulse heating
@@ -272,6 +351,82 @@ mod tests {
         assert!(
             tb.winding_temp_c > temp_before + 1.0,
             "Winding should heat up under 40A torque pulse"
+        );
+    }
+
+    #[test]
+    fn low_inertia_ode_stays_stable_and_models_regen_and_thermal_r_feedback() {
+        // 1. Low inertia (j_total ~ 1e-4) with high kd=2.2 and kp=65 previously diverged immediately (h*kd/J = 22 >> 2)
+        let mut d = DesignPreset::Qdd24R6.build();
+        d.motor.phase_resistance_ohm = 0.12;
+        let mut tb = TestbenchState {
+            mode: TestbenchMode::StepResponse,
+            playing: true,
+            target_angle_deg: 45.0,
+            kp_nm_per_rad: 65.0,
+            kd_nm_per_rad_s: 2.2,
+            load_inertia_kg_m2: 0.0,
+            ..Default::default()
+        };
+        let mut rep = validate_design(&d);
+        rep.mass.reflected_inertia_kg_m2 = 1e-4;
+        let perf = analyze_performance_with_report(&d, &rep, tb.ambient_temp_c);
+        for _ in 0..100 {
+            tb.step_with_summary(&d, &rep, &perf, 0.01);
+        }
+        assert!(tb.output_angle_rad.is_finite() && tb.output_vel_rad_s.is_finite());
+        assert!(
+            (tb.output_angle_rad.to_degrees() - 45.0).abs() < 5.0,
+            "Low-inertia PD step failed to settle stably: {:.2} deg",
+            tb.output_angle_rad.to_degrees()
+        );
+
+        // 2. Overspeed back-EMF must produce negative (passive regenerative braking) current, not 0.0
+        let mut tb_over = TestbenchState {
+            mode: TestbenchMode::StepResponse,
+            playing: true,
+            target_angle_deg: 360.0,
+            output_vel_rad_s: perf.no_load_output_rad_s * 1.4,
+            ..Default::default()
+        };
+        tb_over.step_with_summary(&d, &rep, &perf, 0.002);
+        assert!(
+            tb_over.current_a < -0.5,
+            "Overspeed backdrive must draw negative regen braking current, got {:.2} A",
+            tb_over.current_a
+        );
+
+        // 3. Coupled R(T): higher winding temp increases copper heating at fixed current and lowers stall ceiling
+        let i_stall_cold = d.motor.max_motoring_iq_a(0.0, 20.0);
+        let i_stall_hot = d.motor.max_motoring_iq_a(0.0, 120.0);
+        assert!(
+            i_stall_hot < i_stall_cold * 0.80,
+            "Hot R(120C) should cut voltage-limited stall current: cold={i_stall_cold:.1}, hot={i_stall_hot:.1}"
+        );
+
+        let mut tb_cold = TestbenchState {
+            mode: TestbenchMode::TorquePulse,
+            playing: true,
+            pulse_current_a: 25.0,
+            winding_temp_c: 25.0,
+            ambient_temp_c: 25.0,
+            ..Default::default()
+        };
+        let mut tb_hot = TestbenchState {
+            mode: TestbenchMode::TorquePulse,
+            playing: true,
+            pulse_current_a: 25.0,
+            winding_temp_c: 110.0,
+            ambient_temp_c: 110.0, // Equal ambient so cooling == 0; delta_T isolates pure P_cu(T)!
+            ..Default::default()
+        };
+        tb_cold.step_with_summary(&d, &rep, &perf, 0.1);
+        tb_hot.step_with_summary(&d, &rep, &perf, 0.1);
+        let dt_cold = tb_cold.winding_temp_c - 25.0;
+        let dt_hot = tb_hot.winding_temp_c - 110.0;
+        assert!(
+            dt_hot > dt_cold * 1.25,
+            "Hot winding should experience higher copper heating dT/dt: cold={dt_cold:.4}, hot={dt_hot:.4}"
         );
     }
 }

@@ -1,6 +1,8 @@
 use std::ops::RangeInclusive;
 
-use bevy_egui::egui::{self, Color32, CornerRadius, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
+use bevy_egui::egui::{
+    self, Color32, CornerRadius, Rect, Response, RichText, Sense, Stroke, Ui, Vec2,
+};
 
 use super::theme::{
     font_mono_medium, font_mono_regular, font_mono_semibold, font_sans_bold, font_sans_medium,
@@ -15,12 +17,7 @@ pub enum ButtonTone {
 }
 
 /// Tactile hardware-inspired key button with 1px border and subtle bottom-edge shadow.
-pub fn key_button(
-    ui: &mut Ui,
-    label: &str,
-    tone: ButtonTone,
-    min_size: Vec2,
-) -> Response {
+pub fn key_button(ui: &mut Ui, label: &str, tone: ButtonTone, min_size: Vec2) -> Response {
     let desired = Vec2::new(
         min_size.x.max(label.len() as f32 * 7.2 + 18.0),
         min_size.y.max(28.0),
@@ -119,7 +116,6 @@ pub fn section_header(ui: &mut Ui, title: &str) {
 /// Clickable collapsible faceplate section header with geometric disclosure triangle and compact summary.
 pub fn collapsible_section_header(
     ui: &mut Ui,
-    id_salt: &str,
     title: &str,
     summary: &str,
     open: &mut bool,
@@ -216,7 +212,6 @@ pub fn collapsible_section_header(
         );
     }
 
-    let _ = id_salt;
     ui.add_space(3.0);
     *open
 }
@@ -401,7 +396,10 @@ pub fn param_control(
                     );
                 }
                 if ui
-                    .add_sized([20.0, 20.0], egui::Button::new(RichText::new("+").font(font_mono_semibold(12.0))))
+                    .add_sized(
+                        [20.0, 20.0],
+                        egui::Button::new(RichText::new("+").font(font_mono_semibold(12.0))),
+                    )
                     .clicked()
                 {
                     *value = (*value + step).clamp(min_v, max_v);
@@ -416,7 +414,10 @@ pub fn param_control(
                     changed = true;
                 }
                 if ui
-                    .add_sized([20.0, 20.0], egui::Button::new(RichText::new("-").font(font_mono_semibold(12.0))))
+                    .add_sized(
+                        [20.0, 20.0],
+                        egui::Button::new(RichText::new("-").font(font_mono_semibold(12.0))),
+                    )
                     .clicked()
                 {
                     *value = (*value - step).clamp(min_v, max_v);
@@ -432,12 +433,7 @@ pub fn param_control(
 }
 
 /// Compact hardware-style integer stepper row (`label`, `-`, `IBM Plex Mono` value, `+`).
-pub fn int_stepper(
-    ui: &mut Ui,
-    label: &str,
-    value: &mut u32,
-    range: RangeInclusive<u32>,
-) -> bool {
+pub fn int_stepper(ui: &mut Ui, label: &str, value: &mut u32, range: RangeInclusive<u32>) -> bool {
     let mut changed = false;
     let min_v = *range.start();
     let max_v = *range.end();
@@ -480,11 +476,7 @@ pub fn int_stepper(
 }
 
 /// Custom thin-track geometric slider with rectangular handle and subtle tick marks.
-pub fn thin_track_slider(
-    ui: &mut Ui,
-    value: &mut f32,
-    range: RangeInclusive<f32>,
-) -> bool {
+pub fn thin_track_slider(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>) -> bool {
     let width = ui.available_width().max(80.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::click_and_drag());
     let mut changed = false;
@@ -497,7 +489,8 @@ pub fn thin_track_slider(
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let pad = 6.0;
-        let t = ((pos.x - (rect.min.x + pad)) / (rect.width() - 2.0 * pad).max(1.0)).clamp(0.0, 1.0);
+        let t =
+            ((pos.x - (rect.min.x + pad)) / (rect.width() - 2.0 * pad).max(1.0)).clamp(0.0, 1.0);
         let new_val = min_v + t * span;
         if (new_val - *value).abs() > 1e-6 {
             *value = new_val;
@@ -538,10 +531,8 @@ pub fn thin_track_slider(
         let hx = track_x0 + (track_x1 - track_x0) * frac;
 
         // Active fill bar
-        let active_rect = Rect::from_min_max(
-            egui::pos2(track_x0, cy - 1.5),
-            egui::pos2(hx, cy + 1.5),
-        );
+        let active_rect =
+            Rect::from_min_max(egui::pos2(track_x0, cy - 1.5), egui::pos2(hx, cy + 1.5));
         ui.painter()
             .rect_filled(active_rect, 1, palette::SIGNAL_ORANGE);
 

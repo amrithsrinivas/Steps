@@ -1,3 +1,13 @@
+//! Bevy + `bevy_egui` application shell and system schedule.
+//!
+//! ## Update System Ordering Invariants
+//! Systems run in strict chained order every frame:
+//! `enforce_landscape_window_constraints` -> `rebuild_assembly_meshes` -> `sync_material_overrides`
+//! -> `step_simulation_and_animate` -> `orbit_camera_system` -> `hover_part_picking_system`
+//! -> `draw_reference_grid`.
+//! `manage_power_mode` runs in `PostUpdate` after `EguiPostUpdateSet::EndPass` so UI clicks,
+//! X-ray/material toggles, and slider-release refinements wake `WinitSettings` on the same frame.
+
 pub mod io;
 pub mod material;
 pub mod state;
@@ -10,7 +20,9 @@ use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use bevy::winit::WinitSettings;
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiStartupSet};
+use bevy_egui::{
+    EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiStartupSet,
+};
 
 use io::IoChannel;
 use state::{
@@ -22,7 +34,7 @@ use ui::studio_ui_system;
 use viewport::{
     draw_reference_grid, enforce_landscape_window_constraints, hover_part_picking_system,
     manage_power_mode, orbit_camera_system, rebuild_assembly_meshes, setup_scene,
-    step_simulation_and_animate,
+    step_simulation_and_animate, sync_material_overrides,
 };
 
 fn configure_egui_theme_startup(
@@ -77,13 +89,17 @@ pub fn run() {
             (
                 enforce_landscape_window_constraints,
                 rebuild_assembly_meshes,
+                sync_material_overrides,
                 step_simulation_and_animate,
                 orbit_camera_system,
                 hover_part_picking_system,
                 draw_reference_grid,
-                manage_power_mode,
             )
                 .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            manage_power_mode.after(EguiPostUpdateSet::EndPass),
         )
         .run();
 }

@@ -23,17 +23,105 @@ pub struct N52shMagnetBlockSpec {
 
 /// Commodity sintered N52SH block magnets (Ni-Cu-Ni coated, 150 C rated).
 pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
-    N52shMagnetBlockSpec { sku: "N52SH-10x3x1.5", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 1.5, width_mm: 3.0, length_mm: 10.0, mass_g: 0.34 },
-    N52shMagnetBlockSpec { sku: "N52SH-10x4x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 4.0, length_mm: 10.0, mass_g: 0.60 },
-    N52shMagnetBlockSpec { sku: "N52SH-12x3.5x1.5", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 1.5, width_mm: 3.5, length_mm: 12.0, mass_g: 0.47 },
-    N52shMagnetBlockSpec { sku: "N52SH-12x4x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 4.0, length_mm: 12.0, mass_g: 0.72 },
-    N52shMagnetBlockSpec { sku: "N52SH-12x5x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 5.0, length_mm: 12.0, mass_g: 0.90 },
-    N52shMagnetBlockSpec { sku: "N52SH-15x4x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 4.0, length_mm: 15.0, mass_g: 0.90 },
-    N52shMagnetBlockSpec { sku: "N52SH-15x5x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 5.0, length_mm: 15.0, mass_g: 1.13 },
-    N52shMagnetBlockSpec { sku: "N52SH-18x5x2.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.0, width_mm: 5.0, length_mm: 18.0, mass_g: 1.35 },
-    N52shMagnetBlockSpec { sku: "N52SH-20x5x2.5", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.5, width_mm: 5.0, length_mm: 20.0, mass_g: 1.88 },
-    N52shMagnetBlockSpec { sku: "N52SH-25x6x2.5", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 2.5, width_mm: 6.0, length_mm: 25.0, mass_g: 2.81 },
-    N52shMagnetBlockSpec { sku: "N52SH-25x8x3.0", grade: "N52SH", coating: "Ni-Cu-Ni", thickness_mm: 3.0, width_mm: 8.0, length_mm: 25.0, mass_g: 4.50 },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-10x3x1.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 1.5,
+        width_mm: 3.0,
+        length_mm: 10.0,
+        mass_g: 0.34,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-10x4x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 4.0,
+        length_mm: 10.0,
+        mass_g: 0.60,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-12x3.5x1.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 1.5,
+        width_mm: 3.5,
+        length_mm: 12.0,
+        mass_g: 0.47,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-12x4x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 4.0,
+        length_mm: 12.0,
+        mass_g: 0.72,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-12x5x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 5.0,
+        length_mm: 12.0,
+        mass_g: 0.90,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-15x4x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 4.0,
+        length_mm: 15.0,
+        mass_g: 0.90,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-15x5x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 5.0,
+        length_mm: 15.0,
+        mass_g: 1.13,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-18x5x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 5.0,
+        length_mm: 18.0,
+        mass_g: 1.35,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-20x5x2.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.5,
+        width_mm: 5.0,
+        length_mm: 20.0,
+        mass_g: 1.88,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-25x6x2.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.5,
+        width_mm: 6.0,
+        length_mm: 25.0,
+        mass_g: 2.81,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-25x8x3.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 3.0,
+        width_mm: 8.0,
+        length_mm: 25.0,
+        mass_g: 4.50,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,21 +136,126 @@ pub struct SealSpec {
 
 /// Standard DIN 3760 / ISO 6194 Type-TC double-lip FKM/NBR rotary shaft seals.
 pub const SHAFT_SEALS: &[SealSpec] = &[
-    SealSpec { sku: "TC-30x40x5", elastomer: "FKM", bore_mm: 30.0, od_mm: 40.0, width_mm: 5.0, mass_g: 4.2 },
-    SealSpec { sku: "TC-40x52x5", elastomer: "FKM", bore_mm: 40.0, od_mm: 52.0, width_mm: 5.0, mass_g: 5.8 },
-    SealSpec { sku: "TC-50x65x6", elastomer: "FKM", bore_mm: 50.0, od_mm: 65.0, width_mm: 6.0, mass_g: 8.6 },
-    SealSpec { sku: "TC-50x80x8", elastomer: "FKM", bore_mm: 50.0, od_mm: 80.0, width_mm: 8.0, mass_g: 16.0 },
-    SealSpec { sku: "TC-60x76x6", elastomer: "FKM", bore_mm: 60.0, od_mm: 76.0, width_mm: 6.0, mass_g: 10.4 },
-    SealSpec { sku: "TC-65x80x7", elastomer: "FKM", bore_mm: 65.0, od_mm: 80.0, width_mm: 7.0, mass_g: 12.1 },
-    SealSpec { sku: "TC-70x86x7", elastomer: "FKM", bore_mm: 70.0, od_mm: 86.0, width_mm: 7.0, mass_g: 13.8 },
-    SealSpec { sku: "TC-70x100x8", elastomer: "FKM", bore_mm: 70.0, od_mm: 100.0, width_mm: 8.0, mass_g: 19.5 },
-    SealSpec { sku: "TC-75x95x8", elastomer: "FKM", bore_mm: 75.0, od_mm: 95.0, width_mm: 8.0, mass_g: 18.0 },
-    SealSpec { sku: "TC-80x96x7", elastomer: "FKM", bore_mm: 80.0, od_mm: 96.0, width_mm: 7.0, mass_g: 15.2 },
-    SealSpec { sku: "TC-80x110x8", elastomer: "FKM", bore_mm: 80.0, od_mm: 110.0, width_mm: 8.0, mass_g: 21.0 },
-    SealSpec { sku: "TC-90x106x7", elastomer: "FKM", bore_mm: 90.0, od_mm: 106.0, width_mm: 7.0, mass_g: 17.5 },
-    SealSpec { sku: "TC-90x120x8", elastomer: "FKM", bore_mm: 90.0, od_mm: 120.0, width_mm: 8.0, mass_g: 24.0 },
-    SealSpec { sku: "TC-100x116x8", elastomer: "FKM", bore_mm: 100.0, od_mm: 116.0, width_mm: 8.0, mass_g: 20.5 },
-    SealSpec { sku: "TC-100x130x10", elastomer: "FKM", bore_mm: 100.0, od_mm: 130.0, width_mm: 10.0, mass_g: 31.0 },
+    SealSpec {
+        sku: "TC-30x40x5",
+        elastomer: "FKM",
+        bore_mm: 30.0,
+        od_mm: 40.0,
+        width_mm: 5.0,
+        mass_g: 4.2,
+    },
+    SealSpec {
+        sku: "TC-40x52x5",
+        elastomer: "FKM",
+        bore_mm: 40.0,
+        od_mm: 52.0,
+        width_mm: 5.0,
+        mass_g: 5.8,
+    },
+    SealSpec {
+        sku: "TC-50x65x6",
+        elastomer: "FKM",
+        bore_mm: 50.0,
+        od_mm: 65.0,
+        width_mm: 6.0,
+        mass_g: 8.6,
+    },
+    SealSpec {
+        sku: "TC-50x80x8",
+        elastomer: "FKM",
+        bore_mm: 50.0,
+        od_mm: 80.0,
+        width_mm: 8.0,
+        mass_g: 16.0,
+    },
+    SealSpec {
+        sku: "TC-60x76x6",
+        elastomer: "FKM",
+        bore_mm: 60.0,
+        od_mm: 76.0,
+        width_mm: 6.0,
+        mass_g: 10.4,
+    },
+    SealSpec {
+        sku: "TC-65x80x7",
+        elastomer: "FKM",
+        bore_mm: 65.0,
+        od_mm: 80.0,
+        width_mm: 7.0,
+        mass_g: 12.1,
+    },
+    SealSpec {
+        sku: "TC-70x86x7",
+        elastomer: "FKM",
+        bore_mm: 70.0,
+        od_mm: 86.0,
+        width_mm: 7.0,
+        mass_g: 13.8,
+    },
+    SealSpec {
+        sku: "TC-70x100x8",
+        elastomer: "FKM",
+        bore_mm: 70.0,
+        od_mm: 100.0,
+        width_mm: 8.0,
+        mass_g: 19.5,
+    },
+    SealSpec {
+        sku: "TC-75x95x8",
+        elastomer: "FKM",
+        bore_mm: 75.0,
+        od_mm: 95.0,
+        width_mm: 8.0,
+        mass_g: 18.0,
+    },
+    SealSpec {
+        sku: "TC-80x96x7",
+        elastomer: "FKM",
+        bore_mm: 80.0,
+        od_mm: 96.0,
+        width_mm: 7.0,
+        mass_g: 15.2,
+    },
+    SealSpec {
+        sku: "TC-80x110x8",
+        elastomer: "FKM",
+        bore_mm: 80.0,
+        od_mm: 110.0,
+        width_mm: 8.0,
+        mass_g: 21.0,
+    },
+    SealSpec {
+        sku: "TC-90x106x7",
+        elastomer: "FKM",
+        bore_mm: 90.0,
+        od_mm: 106.0,
+        width_mm: 7.0,
+        mass_g: 17.5,
+    },
+    SealSpec {
+        sku: "TC-90x120x8",
+        elastomer: "FKM",
+        bore_mm: 90.0,
+        od_mm: 120.0,
+        width_mm: 8.0,
+        mass_g: 24.0,
+    },
+    SealSpec {
+        sku: "TC-100x116x8",
+        elastomer: "FKM",
+        bore_mm: 100.0,
+        od_mm: 116.0,
+        width_mm: 8.0,
+        mass_g: 20.5,
+    },
+    SealSpec {
+        sku: "TC-100x130x10",
+        elastomer: "FKM",
+        bore_mm: 100.0,
+        od_mm: 130.0,
+        width_mm: 10.0,
+        mass_g: 31.0,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,14 +271,78 @@ pub struct Din6799EClipSpec {
 
 /// Standard DIN 6799 spring-steel E-clip retaining rings for planet / carrier pins.
 pub const DIN_6799_E_CLIPS: &[Din6799EClipSpec] = &[
-    Din6799EClipSpec { sku: "DIN6799-E3.2", nominal_shaft_d_mm: 4.0, groove_dia_mm: 3.2, groove_width_mm: 0.65, outside_dia_mm: 7.0, thickness_mm: 0.6, mass_g: 0.14 },
-    Din6799EClipSpec { sku: "DIN6799-E4", nominal_shaft_d_mm: 5.0, groove_dia_mm: 4.0, groove_width_mm: 0.75, outside_dia_mm: 9.0, thickness_mm: 0.7, mass_g: 0.22 },
-    Din6799EClipSpec { sku: "DIN6799-E5", nominal_shaft_d_mm: 6.0, groove_dia_mm: 5.0, groove_width_mm: 0.75, outside_dia_mm: 11.0, thickness_mm: 0.7, mass_g: 0.30 },
-    Din6799EClipSpec { sku: "DIN6799-E6", nominal_shaft_d_mm: 8.0, groove_dia_mm: 6.0, groove_width_mm: 0.75, outside_dia_mm: 12.0, thickness_mm: 0.7, mass_g: 0.38 },
-    Din6799EClipSpec { sku: "DIN6799-E8", nominal_shaft_d_mm: 10.0, groove_dia_mm: 8.0, groove_width_mm: 1.05, outside_dia_mm: 16.0, thickness_mm: 1.0, mass_g: 0.75 },
-    Din6799EClipSpec { sku: "DIN6799-E10", nominal_shaft_d_mm: 12.0, groove_dia_mm: 10.0, groove_width_mm: 1.25, outside_dia_mm: 20.0, thickness_mm: 1.2, mass_g: 1.35 },
-    Din6799EClipSpec { sku: "DIN6799-E11", nominal_shaft_d_mm: 14.0, groove_dia_mm: 11.2, groove_width_mm: 1.35, outside_dia_mm: 22.0, thickness_mm: 1.2, mass_g: 1.60 },
-    Din6799EClipSpec { sku: "DIN6799-E12", nominal_shaft_d_mm: 16.0, groove_dia_mm: 12.2, groove_width_mm: 1.35, outside_dia_mm: 24.0, thickness_mm: 1.3, mass_g: 1.95 },
+    Din6799EClipSpec {
+        sku: "DIN6799-E3.2",
+        nominal_shaft_d_mm: 4.0,
+        groove_dia_mm: 3.2,
+        groove_width_mm: 0.65,
+        outside_dia_mm: 7.0,
+        thickness_mm: 0.6,
+        mass_g: 0.14,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E4",
+        nominal_shaft_d_mm: 5.0,
+        groove_dia_mm: 4.0,
+        groove_width_mm: 0.75,
+        outside_dia_mm: 9.0,
+        thickness_mm: 0.7,
+        mass_g: 0.22,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E5",
+        nominal_shaft_d_mm: 6.0,
+        groove_dia_mm: 5.0,
+        groove_width_mm: 0.75,
+        outside_dia_mm: 11.0,
+        thickness_mm: 0.7,
+        mass_g: 0.30,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E6",
+        nominal_shaft_d_mm: 8.0,
+        groove_dia_mm: 6.0,
+        groove_width_mm: 0.75,
+        outside_dia_mm: 12.0,
+        thickness_mm: 0.7,
+        mass_g: 0.38,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E8",
+        nominal_shaft_d_mm: 10.0,
+        groove_dia_mm: 8.0,
+        groove_width_mm: 1.05,
+        outside_dia_mm: 16.0,
+        thickness_mm: 1.0,
+        mass_g: 0.75,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E10",
+        nominal_shaft_d_mm: 12.0,
+        groove_dia_mm: 10.0,
+        groove_width_mm: 1.25,
+        outside_dia_mm: 20.0,
+        thickness_mm: 1.2,
+        mass_g: 1.35,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E11",
+        nominal_shaft_d_mm: 14.0,
+        groove_dia_mm: 11.2,
+        groove_width_mm: 1.35,
+        outside_dia_mm: 22.0,
+        thickness_mm: 1.2,
+        mass_g: 1.60,
+    },
+    Din6799EClipSpec {
+        sku: "DIN6799-E12",
+        nominal_shaft_d_mm: 16.0,
+        groove_dia_mm: 12.2,
+        groove_width_mm: 1.35,
+        outside_dia_mm: 24.0,
+        thickness_mm: 1.3,
+        mass_g: 1.95,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +369,45 @@ impl BearingSeries {
 }
 
 pub const ISO_MINI_BEARINGS: &[BearingSpec] = &[
-    BearingSpec { sku: "MR105-2RS", series: BearingSeries::IsoMini, bore_mm: 5.0, od_mm: 10.0, width_mm: 4.0, shoulder_min_radial_mm: 0.6, dynamic_c_kn: 0.43, static_c0_kn: 0.17, mass_g: 1.1, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "686-2RS", series: BearingSeries::IsoMini, bore_mm: 6.0, od_mm: 13.0, width_mm: 5.0, shoulder_min_radial_mm: 0.7, dynamic_c_kn: 1.08, static_c0_kn: 0.44, mass_g: 2.6, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "688-2RS", series: BearingSeries::IsoMini, bore_mm: 8.0, od_mm: 16.0, width_mm: 5.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 1.61, static_c0_kn: 0.71, mass_g: 4.0, shaft_fit: "h6", housing_fit: "H7" },
+    BearingSpec {
+        sku: "MR105-2RS",
+        series: BearingSeries::IsoMini,
+        bore_mm: 5.0,
+        od_mm: 10.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 0.6,
+        dynamic_c_kn: 0.43,
+        static_c0_kn: 0.17,
+        mass_g: 1.1,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "686-2RS",
+        series: BearingSeries::IsoMini,
+        bore_mm: 6.0,
+        od_mm: 13.0,
+        width_mm: 5.0,
+        shoulder_min_radial_mm: 0.7,
+        dynamic_c_kn: 1.08,
+        static_c0_kn: 0.44,
+        mass_g: 2.6,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "688-2RS",
+        series: BearingSeries::IsoMini,
+        bore_mm: 8.0,
+        od_mm: 16.0,
+        width_mm: 5.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 1.61,
+        static_c0_kn: 0.71,
+        mass_g: 4.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,52 +426,496 @@ pub struct BearingSpec {
 }
 
 pub const ISO_6700_BEARINGS: &[BearingSpec] = &[
-    BearingSpec { sku: "6700-2RS", series: BearingSeries::Iso6700, bore_mm: 10.0, od_mm: 15.0, width_mm: 3.0, shoulder_min_radial_mm: 0.7, dynamic_c_kn: 0.85, static_c0_kn: 0.43, mass_g: 2.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6701-2RS", series: BearingSeries::Iso6700, bore_mm: 12.0, od_mm: 18.0, width_mm: 4.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 0.93, static_c0_kn: 0.53, mass_g: 3.2, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6702-2RS", series: BearingSeries::Iso6700, bore_mm: 15.0, od_mm: 21.0, width_mm: 4.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 0.94, static_c0_kn: 0.58, mass_g: 4.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6703-2RS", series: BearingSeries::Iso6700, bore_mm: 17.0, od_mm: 23.0, width_mm: 4.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 1.00, static_c0_kn: 0.66, mass_g: 4.5, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6704-2RS", series: BearingSeries::Iso6700, bore_mm: 20.0, od_mm: 27.0, width_mm: 4.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 1.04, static_c0_kn: 0.73, mass_g: 6.2, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6705-2RS", series: BearingSeries::Iso6700, bore_mm: 25.0, od_mm: 32.0, width_mm: 4.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 1.09, static_c0_kn: 0.84, mass_g: 7.5, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6706-2RS", series: BearingSeries::Iso6700, bore_mm: 30.0, od_mm: 37.0, width_mm: 4.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 1.14, static_c0_kn: 0.95, mass_g: 8.8, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6708-2RS", series: BearingSeries::Iso6700, bore_mm: 40.0, od_mm: 50.0, width_mm: 6.0, shoulder_min_radial_mm: 1.2, dynamic_c_kn: 2.51, static_c0_kn: 2.24, mass_g: 20.0, shaft_fit: "h6", housing_fit: "H7" },
+    BearingSpec {
+        sku: "6700-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 10.0,
+        od_mm: 15.0,
+        width_mm: 3.0,
+        shoulder_min_radial_mm: 0.7,
+        dynamic_c_kn: 0.85,
+        static_c0_kn: 0.43,
+        mass_g: 2.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6701-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 12.0,
+        od_mm: 18.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 0.93,
+        static_c0_kn: 0.53,
+        mass_g: 3.2,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6702-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 15.0,
+        od_mm: 21.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 0.94,
+        static_c0_kn: 0.58,
+        mass_g: 4.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6703-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 17.0,
+        od_mm: 23.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 1.00,
+        static_c0_kn: 0.66,
+        mass_g: 4.5,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6704-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 20.0,
+        od_mm: 27.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 1.04,
+        static_c0_kn: 0.73,
+        mass_g: 6.2,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6705-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 25.0,
+        od_mm: 32.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 1.09,
+        static_c0_kn: 0.84,
+        mass_g: 7.5,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6706-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 30.0,
+        od_mm: 37.0,
+        width_mm: 4.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 1.14,
+        static_c0_kn: 0.95,
+        mass_g: 8.8,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6708-2RS",
+        series: BearingSeries::Iso6700,
+        bore_mm: 40.0,
+        od_mm: 50.0,
+        width_mm: 6.0,
+        shoulder_min_radial_mm: 1.2,
+        dynamic_c_kn: 2.51,
+        static_c0_kn: 2.24,
+        mass_g: 20.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
 ];
 
 pub const ISO_6800_BEARINGS: &[BearingSpec] = &[
-    BearingSpec { sku: "6800-2RS", series: BearingSeries::Iso6800, bore_mm: 10.0, od_mm: 19.0, width_mm: 5.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 1.72, static_c0_kn: 0.83, mass_g: 5.5, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6802-2RS", series: BearingSeries::Iso6800, bore_mm: 15.0, od_mm: 24.0, width_mm: 5.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 2.08, static_c0_kn: 1.25, mass_g: 7.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6804-2RS", series: BearingSeries::Iso6800, bore_mm: 20.0, od_mm: 32.0, width_mm: 7.0, shoulder_min_radial_mm: 1.3, dynamic_c_kn: 4.03, static_c0_kn: 2.45, mass_g: 18.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6805-2RS", series: BearingSeries::Iso6800, bore_mm: 25.0, od_mm: 37.0, width_mm: 7.0, shoulder_min_radial_mm: 1.3, dynamic_c_kn: 4.36, static_c0_kn: 2.60, mass_g: 22.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6806-2RS", series: BearingSeries::Iso6800, bore_mm: 30.0, od_mm: 42.0, width_mm: 7.0, shoulder_min_radial_mm: 1.4, dynamic_c_kn: 4.49, static_c0_kn: 2.90, mass_g: 26.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6807-2RS", series: BearingSeries::Iso6800, bore_mm: 35.0, od_mm: 47.0, width_mm: 7.0, shoulder_min_radial_mm: 1.4, dynamic_c_kn: 4.75, static_c0_kn: 3.20, mass_g: 30.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6808-2RS", series: BearingSeries::Iso6800, bore_mm: 40.0, od_mm: 52.0, width_mm: 7.0, shoulder_min_radial_mm: 1.4, dynamic_c_kn: 4.94, static_c0_kn: 3.45, mass_g: 34.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6809-2RS", series: BearingSeries::Iso6800, bore_mm: 45.0, od_mm: 58.0, width_mm: 7.0, shoulder_min_radial_mm: 1.5, dynamic_c_kn: 6.18, static_c0_kn: 4.30, mass_g: 42.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6810-2RS", series: BearingSeries::Iso6800, bore_mm: 50.0, od_mm: 65.0, width_mm: 7.0, shoulder_min_radial_mm: 1.5, dynamic_c_kn: 6.37, static_c0_kn: 4.55, mass_g: 52.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6811-2RS", series: BearingSeries::Iso6800, bore_mm: 55.0, od_mm: 72.0, width_mm: 9.0, shoulder_min_radial_mm: 1.7, dynamic_c_kn: 8.84, static_c0_kn: 6.20, mass_g: 82.0, shaft_fit: "h6", housing_fit: "H7" },
-    BearingSpec { sku: "6812-2RS", series: BearingSeries::Iso6800, bore_mm: 60.0, od_mm: 78.0, width_mm: 10.0, shoulder_min_radial_mm: 1.8, dynamic_c_kn: 11.40, static_c0_kn: 8.15, mass_g: 105.0, shaft_fit: "h6", housing_fit: "H7" },
+    BearingSpec {
+        sku: "6800-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 10.0,
+        od_mm: 19.0,
+        width_mm: 5.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 1.72,
+        static_c0_kn: 0.83,
+        mass_g: 5.5,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6802-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 15.0,
+        od_mm: 24.0,
+        width_mm: 5.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 2.08,
+        static_c0_kn: 1.25,
+        mass_g: 7.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6804-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 20.0,
+        od_mm: 32.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.3,
+        dynamic_c_kn: 4.03,
+        static_c0_kn: 2.45,
+        mass_g: 18.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6805-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 25.0,
+        od_mm: 37.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.3,
+        dynamic_c_kn: 4.36,
+        static_c0_kn: 2.60,
+        mass_g: 22.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6806-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 30.0,
+        od_mm: 42.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.4,
+        dynamic_c_kn: 4.49,
+        static_c0_kn: 2.90,
+        mass_g: 26.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6807-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 35.0,
+        od_mm: 47.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.4,
+        dynamic_c_kn: 4.75,
+        static_c0_kn: 3.20,
+        mass_g: 30.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6808-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 40.0,
+        od_mm: 52.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.4,
+        dynamic_c_kn: 4.94,
+        static_c0_kn: 3.45,
+        mass_g: 34.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6809-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 45.0,
+        od_mm: 58.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.5,
+        dynamic_c_kn: 6.18,
+        static_c0_kn: 4.30,
+        mass_g: 42.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6810-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 50.0,
+        od_mm: 65.0,
+        width_mm: 7.0,
+        shoulder_min_radial_mm: 1.5,
+        dynamic_c_kn: 6.37,
+        static_c0_kn: 4.55,
+        mass_g: 52.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6811-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 55.0,
+        od_mm: 72.0,
+        width_mm: 9.0,
+        shoulder_min_radial_mm: 1.7,
+        dynamic_c_kn: 8.84,
+        static_c0_kn: 6.20,
+        mass_g: 82.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
+    BearingSpec {
+        sku: "6812-2RS",
+        series: BearingSeries::Iso6800,
+        bore_mm: 60.0,
+        od_mm: 78.0,
+        width_mm: 10.0,
+        shoulder_min_radial_mm: 1.8,
+        dynamic_c_kn: 11.40,
+        static_c0_kn: 8.15,
+        mass_g: 105.0,
+        shaft_fit: "h6",
+        housing_fit: "H7",
+    },
 ];
 
 pub const CROSSED_ROLLER_BEARINGS: &[BearingSpec] = &[
-    BearingSpec { sku: "RA5008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 50.0, od_mm: 66.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 5.10, static_c0_kn: 7.19, mass_g: 80.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RA6008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 60.0, od_mm: 76.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 5.68, static_c0_kn: 8.68, mass_g: 95.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RA7008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 70.0, od_mm: 86.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 5.98, static_c0_kn: 9.80, mass_g: 110.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RA8008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 80.0, od_mm: 96.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 6.42, static_c0_kn: 11.20, mass_g: 130.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RA9008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 90.0, od_mm: 106.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 6.72, static_c0_kn: 12.60, mass_g: 145.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RA10008-UU", series: BearingSeries::CrossedRollerRa, bore_mm: 100.0, od_mm: 116.0, width_mm: 8.0, shoulder_min_radial_mm: 2.0, dynamic_c_kn: 7.15, static_c0_kn: 14.00, mass_g: 165.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB5013-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 50.0, od_mm: 80.0, width_mm: 13.0, shoulder_min_radial_mm: 2.8, dynamic_c_kn: 16.70, static_c0_kn: 20.90, mass_g: 270.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB6013-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 60.0, od_mm: 90.0, width_mm: 13.0, shoulder_min_radial_mm: 2.8, dynamic_c_kn: 18.00, static_c0_kn: 24.30, mass_g: 310.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB7013-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 70.0, od_mm: 100.0, width_mm: 13.0, shoulder_min_radial_mm: 2.8, dynamic_c_kn: 19.40, static_c0_kn: 27.70, mass_g: 350.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB8016-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 80.0, od_mm: 110.0, width_mm: 16.0, shoulder_min_radial_mm: 2.8, dynamic_c_kn: 27.30, static_c0_kn: 38.60, mass_g: 470.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB9016-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 90.0, od_mm: 120.0, width_mm: 16.0, shoulder_min_radial_mm: 2.8, dynamic_c_kn: 29.80, static_c0_kn: 45.00, mass_g: 540.0, shaft_fit: "h6", housing_fit: "J7" },
-    BearingSpec { sku: "RB10020-UU", series: BearingSeries::CrossedRollerRb, bore_mm: 100.0, od_mm: 130.0, width_mm: 20.0, shoulder_min_radial_mm: 3.0, dynamic_c_kn: 42.30, static_c0_kn: 62.60, mass_g: 780.0, shaft_fit: "h6", housing_fit: "J7" },
+    BearingSpec {
+        sku: "RA5008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 50.0,
+        od_mm: 66.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 5.10,
+        static_c0_kn: 7.19,
+        mass_g: 80.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RA6008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 60.0,
+        od_mm: 76.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 5.68,
+        static_c0_kn: 8.68,
+        mass_g: 95.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RA7008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 70.0,
+        od_mm: 86.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 5.98,
+        static_c0_kn: 9.80,
+        mass_g: 110.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RA8008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 80.0,
+        od_mm: 96.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 6.42,
+        static_c0_kn: 11.20,
+        mass_g: 130.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RA9008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 90.0,
+        od_mm: 106.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 6.72,
+        static_c0_kn: 12.60,
+        mass_g: 145.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RA10008-UU",
+        series: BearingSeries::CrossedRollerRa,
+        bore_mm: 100.0,
+        od_mm: 116.0,
+        width_mm: 8.0,
+        shoulder_min_radial_mm: 2.0,
+        dynamic_c_kn: 7.15,
+        static_c0_kn: 14.00,
+        mass_g: 165.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB5013-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 50.0,
+        od_mm: 80.0,
+        width_mm: 13.0,
+        shoulder_min_radial_mm: 2.8,
+        dynamic_c_kn: 16.70,
+        static_c0_kn: 20.90,
+        mass_g: 270.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB6013-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 60.0,
+        od_mm: 90.0,
+        width_mm: 13.0,
+        shoulder_min_radial_mm: 2.8,
+        dynamic_c_kn: 18.00,
+        static_c0_kn: 24.30,
+        mass_g: 310.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB7013-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 70.0,
+        od_mm: 100.0,
+        width_mm: 13.0,
+        shoulder_min_radial_mm: 2.8,
+        dynamic_c_kn: 19.40,
+        static_c0_kn: 27.70,
+        mass_g: 350.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB8016-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 80.0,
+        od_mm: 110.0,
+        width_mm: 16.0,
+        shoulder_min_radial_mm: 2.8,
+        dynamic_c_kn: 27.30,
+        static_c0_kn: 38.60,
+        mass_g: 470.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB9016-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 90.0,
+        od_mm: 120.0,
+        width_mm: 16.0,
+        shoulder_min_radial_mm: 2.8,
+        dynamic_c_kn: 29.80,
+        static_c0_kn: 45.00,
+        mass_g: 540.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
+    BearingSpec {
+        sku: "RB10020-UU",
+        series: BearingSeries::CrossedRollerRb,
+        bore_mm: 100.0,
+        od_mm: 130.0,
+        width_mm: 20.0,
+        shoulder_min_radial_mm: 3.0,
+        dynamic_c_kn: 42.30,
+        static_c0_kn: 62.60,
+        mass_g: 780.0,
+        shaft_fit: "h6",
+        housing_fit: "J7",
+    },
 ];
 
 pub const NEEDLE_CUP_BEARINGS: &[BearingSpec] = &[
-    BearingSpec { sku: "HK0609", series: BearingSeries::NeedleCupHk, bore_mm: 6.0, od_mm: 10.0, width_mm: 9.0, shoulder_min_radial_mm: 0.7, dynamic_c_kn: 2.85, static_c0_kn: 2.65, mass_g: 2.2, shaft_fit: "h5", housing_fit: "N7" },
-    BearingSpec { sku: "HK0810", series: BearingSeries::NeedleCupHk, bore_mm: 8.0, od_mm: 12.0, width_mm: 10.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 3.65, static_c0_kn: 3.75, mass_g: 3.1, shaft_fit: "h5", housing_fit: "N7" },
-    BearingSpec { sku: "HK1010", series: BearingSeries::NeedleCupHk, bore_mm: 10.0, od_mm: 14.0, width_mm: 10.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 4.25, static_c0_kn: 4.80, mass_g: 4.1, shaft_fit: "h5", housing_fit: "N7" },
-    BearingSpec { sku: "HK1210", series: BearingSeries::NeedleCupHk, bore_mm: 12.0, od_mm: 16.0, width_mm: 10.0, shoulder_min_radial_mm: 0.8, dynamic_c_kn: 4.80, static_c0_kn: 5.85, mass_g: 4.6, shaft_fit: "h5", housing_fit: "N7" },
-    BearingSpec { sku: "HK1412", series: BearingSeries::NeedleCupHk, bore_mm: 14.0, od_mm: 20.0, width_mm: 12.0, shoulder_min_radial_mm: 0.9, dynamic_c_kn: 6.80, static_c0_kn: 7.90, mass_g: 8.6, shaft_fit: "h5", housing_fit: "N7" },
-    BearingSpec { sku: "HK1512", series: BearingSeries::NeedleCupHk, bore_mm: 15.0, od_mm: 21.0, width_mm: 12.0, shoulder_min_radial_mm: 1.0, dynamic_c_kn: 7.60, static_c0_kn: 9.15, mass_g: 10.5, shaft_fit: "h5", housing_fit: "N7" },
+    BearingSpec {
+        sku: "HK0609",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 6.0,
+        od_mm: 10.0,
+        width_mm: 9.0,
+        shoulder_min_radial_mm: 0.7,
+        dynamic_c_kn: 2.85,
+        static_c0_kn: 2.65,
+        mass_g: 2.2,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
+    BearingSpec {
+        sku: "HK0810",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 8.0,
+        od_mm: 12.0,
+        width_mm: 10.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 3.65,
+        static_c0_kn: 3.75,
+        mass_g: 3.1,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
+    BearingSpec {
+        sku: "HK1010",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 10.0,
+        od_mm: 14.0,
+        width_mm: 10.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 4.25,
+        static_c0_kn: 4.80,
+        mass_g: 4.1,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
+    BearingSpec {
+        sku: "HK1210",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 12.0,
+        od_mm: 16.0,
+        width_mm: 10.0,
+        shoulder_min_radial_mm: 0.8,
+        dynamic_c_kn: 4.80,
+        static_c0_kn: 5.85,
+        mass_g: 4.6,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
+    BearingSpec {
+        sku: "HK1412",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 14.0,
+        od_mm: 20.0,
+        width_mm: 12.0,
+        shoulder_min_radial_mm: 0.9,
+        dynamic_c_kn: 6.80,
+        static_c0_kn: 7.90,
+        mass_g: 8.6,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
+    BearingSpec {
+        sku: "HK1512",
+        series: BearingSeries::NeedleCupHk,
+        bore_mm: 15.0,
+        od_mm: 21.0,
+        width_mm: 12.0,
+        shoulder_min_radial_mm: 1.0,
+        dynamic_c_kn: 7.60,
+        static_c0_kn: 9.15,
+        mass_g: 10.5,
+        shaft_fit: "h5",
+        housing_fit: "N7",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,7 +945,7 @@ pub const DIN_912_SCREWS: &[Din912ScrewSpec] = &[
         counterbore_dia_mm: 5.5,
         tap_drill_mm: 2.05,
         helicoil_tap_drill_mm: 2.6,
-        heatset_bore_mm: 4.0,
+        heatset_bore_mm: 3.3,
         heatset_depth_mm: 4.0,
         unit_mass_g: 0.45,
     },
@@ -265,17 +1002,76 @@ pub struct Din6325PinSpec {
 }
 
 pub const DIN_6325_PINS: &[Din6325PinSpec] = &[
-    Din6325PinSpec { diameter_mm: 2.0, lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 2.5, lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 3.0, lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 4.0, lengths_mm: &[8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 5.0, lengths_mm: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 6.0, lengths_mm: &[12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 8.0, lengths_mm: &[12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 10.0, lengths_mm: &[14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 12.0, lengths_mm: &[14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 14.0, lengths_mm: &[16.0, 20.0, 24.0, 28.0, 32.0, 40.0, 50.0], press_fit_class: "m6", slip_fit_class: "h6" },
-    Din6325PinSpec { diameter_mm: 16.0, lengths_mm: &[20.0, 24.0, 28.0, 32.0, 40.0, 50.0], press_fit_class: "m6", slip_fit_class: "h6" },
+    Din6325PinSpec {
+        diameter_mm: 2.0,
+        lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 2.5,
+        lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 3.0,
+        lengths_mm: &[
+            6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0,
+        ],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 4.0,
+        lengths_mm: &[
+            8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0,
+        ],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 5.0,
+        lengths_mm: &[10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 6.0,
+        lengths_mm: &[12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 8.0,
+        lengths_mm: &[12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 10.0,
+        lengths_mm: &[14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 12.0,
+        lengths_mm: &[14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 14.0,
+        lengths_mm: &[16.0, 20.0, 24.0, 28.0, 32.0, 40.0, 50.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
+        diameter_mm: 16.0,
+        lengths_mm: &[20.0, 24.0, 28.0, 32.0, 40.0, 50.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,29 +1092,405 @@ pub struct CirclipSpec {
 }
 
 pub const DIN_471_EXTERNAL_CIRCLIPS: &[CirclipSpec] = &[
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-10", nominal_d_mm: 10.0, ring_thickness_mm: 1.0, groove_dia_mm: 9.6, groove_width_mm: 1.1, groove_depth_mm: 0.20 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-12", nominal_d_mm: 12.0, ring_thickness_mm: 1.0, groove_dia_mm: 11.5, groove_width_mm: 1.1, groove_depth_mm: 0.25 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-15", nominal_d_mm: 15.0, ring_thickness_mm: 1.0, groove_dia_mm: 14.3, groove_width_mm: 1.1, groove_depth_mm: 0.35 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-17", nominal_d_mm: 17.0, ring_thickness_mm: 1.0, groove_dia_mm: 16.2, groove_width_mm: 1.1, groove_depth_mm: 0.40 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-20", nominal_d_mm: 20.0, ring_thickness_mm: 1.2, groove_dia_mm: 19.0, groove_width_mm: 1.3, groove_depth_mm: 0.50 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-25", nominal_d_mm: 25.0, ring_thickness_mm: 1.2, groove_dia_mm: 23.9, groove_width_mm: 1.3, groove_depth_mm: 0.55 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-30", nominal_d_mm: 30.0, ring_thickness_mm: 1.5, groove_dia_mm: 28.6, groove_width_mm: 1.6, groove_depth_mm: 0.70 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-40", nominal_d_mm: 40.0, ring_thickness_mm: 1.75, groove_dia_mm: 37.5, groove_width_mm: 1.85, groove_depth_mm: 1.25 },
-    CirclipSpec { kind: CirclipKind::Din471External, sku: "DIN471-50", nominal_d_mm: 50.0, ring_thickness_mm: 2.0, groove_dia_mm: 47.0, groove_width_mm: 2.15, groove_depth_mm: 1.50 },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-5",
+        nominal_d_mm: 5.0,
+        ring_thickness_mm: 0.6,
+        groove_dia_mm: 4.8,
+        groove_width_mm: 0.7,
+        groove_depth_mm: 0.10,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-6",
+        nominal_d_mm: 6.0,
+        ring_thickness_mm: 0.7,
+        groove_dia_mm: 5.7,
+        groove_width_mm: 0.8,
+        groove_depth_mm: 0.15,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-8",
+        nominal_d_mm: 8.0,
+        ring_thickness_mm: 0.8,
+        groove_dia_mm: 7.6,
+        groove_width_mm: 0.9,
+        groove_depth_mm: 0.20,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-10",
+        nominal_d_mm: 10.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 9.6,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.20,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-12",
+        nominal_d_mm: 12.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 11.5,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-15",
+        nominal_d_mm: 15.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 14.3,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.35,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-17",
+        nominal_d_mm: 17.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 16.2,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.40,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-20",
+        nominal_d_mm: 20.0,
+        ring_thickness_mm: 1.2,
+        groove_dia_mm: 19.0,
+        groove_width_mm: 1.3,
+        groove_depth_mm: 0.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-25",
+        nominal_d_mm: 25.0,
+        ring_thickness_mm: 1.2,
+        groove_dia_mm: 23.9,
+        groove_width_mm: 1.3,
+        groove_depth_mm: 0.55,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-30",
+        nominal_d_mm: 30.0,
+        ring_thickness_mm: 1.5,
+        groove_dia_mm: 28.6,
+        groove_width_mm: 1.6,
+        groove_depth_mm: 0.70,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-35",
+        nominal_d_mm: 35.0,
+        ring_thickness_mm: 1.5,
+        groove_dia_mm: 33.0,
+        groove_width_mm: 1.6,
+        groove_depth_mm: 1.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-40",
+        nominal_d_mm: 40.0,
+        ring_thickness_mm: 1.75,
+        groove_dia_mm: 37.5,
+        groove_width_mm: 1.85,
+        groove_depth_mm: 1.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-45",
+        nominal_d_mm: 45.0,
+        ring_thickness_mm: 1.75,
+        groove_dia_mm: 42.5,
+        groove_width_mm: 1.85,
+        groove_depth_mm: 1.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-50",
+        nominal_d_mm: 50.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 47.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-55",
+        nominal_d_mm: 55.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 52.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din471External,
+        sku: "DIN471-60",
+        nominal_d_mm: 60.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 57.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
 ];
 
 pub const DIN_472_INTERNAL_CIRCLIPS: &[CirclipSpec] = &[
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-15", nominal_d_mm: 15.0, ring_thickness_mm: 1.0, groove_dia_mm: 15.7, groove_width_mm: 1.1, groove_depth_mm: 0.35 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-20", nominal_d_mm: 20.0, ring_thickness_mm: 1.0, groove_dia_mm: 21.0, groove_width_mm: 1.1, groove_depth_mm: 0.50 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-30", nominal_d_mm: 30.0, ring_thickness_mm: 1.2, groove_dia_mm: 31.4, groove_width_mm: 1.3, groove_depth_mm: 0.70 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-40", nominal_d_mm: 40.0, ring_thickness_mm: 1.75, groove_dia_mm: 42.5, groove_width_mm: 1.85, groove_depth_mm: 1.25 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-50", nominal_d_mm: 50.0, ring_thickness_mm: 2.0, groove_dia_mm: 53.0, groove_width_mm: 2.15, groove_depth_mm: 1.50 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-65", nominal_d_mm: 65.0, ring_thickness_mm: 2.5, groove_dia_mm: 68.0, groove_width_mm: 2.65, groove_depth_mm: 1.50 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-76", nominal_d_mm: 76.0, ring_thickness_mm: 2.5, groove_dia_mm: 79.2, groove_width_mm: 2.65, groove_depth_mm: 1.60 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-86", nominal_d_mm: 86.0, ring_thickness_mm: 3.0, groove_dia_mm: 89.5, groove_width_mm: 3.15, groove_depth_mm: 1.75 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-95", nominal_d_mm: 95.0, ring_thickness_mm: 3.0, groove_dia_mm: 98.5, groove_width_mm: 3.15, groove_depth_mm: 1.75 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-100", nominal_d_mm: 100.0, ring_thickness_mm: 3.0, groove_dia_mm: 103.5, groove_width_mm: 3.15, groove_depth_mm: 1.75 },
-    CirclipSpec { kind: CirclipKind::Din472Internal, sku: "DIN472-110", nominal_d_mm: 110.0, ring_thickness_mm: 4.0, groove_dia_mm: 114.0, groove_width_mm: 4.15, groove_depth_mm: 2.00 },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-15",
+        nominal_d_mm: 15.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 15.7,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.35,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-20",
+        nominal_d_mm: 20.0,
+        ring_thickness_mm: 1.0,
+        groove_dia_mm: 21.0,
+        groove_width_mm: 1.1,
+        groove_depth_mm: 0.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-24",
+        nominal_d_mm: 24.0,
+        ring_thickness_mm: 1.2,
+        groove_dia_mm: 25.2,
+        groove_width_mm: 1.3,
+        groove_depth_mm: 0.60,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-30",
+        nominal_d_mm: 30.0,
+        ring_thickness_mm: 1.2,
+        groove_dia_mm: 31.4,
+        groove_width_mm: 1.3,
+        groove_depth_mm: 0.70,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-32",
+        nominal_d_mm: 32.0,
+        ring_thickness_mm: 1.2,
+        groove_dia_mm: 33.7,
+        groove_width_mm: 1.3,
+        groove_depth_mm: 0.85,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-37",
+        nominal_d_mm: 37.0,
+        ring_thickness_mm: 1.5,
+        groove_dia_mm: 39.0,
+        groove_width_mm: 1.6,
+        groove_depth_mm: 1.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-40",
+        nominal_d_mm: 40.0,
+        ring_thickness_mm: 1.75,
+        groove_dia_mm: 42.5,
+        groove_width_mm: 1.85,
+        groove_depth_mm: 1.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-42",
+        nominal_d_mm: 42.0,
+        ring_thickness_mm: 1.75,
+        groove_dia_mm: 44.5,
+        groove_width_mm: 1.85,
+        groove_depth_mm: 1.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-47",
+        nominal_d_mm: 47.0,
+        ring_thickness_mm: 1.75,
+        groove_dia_mm: 49.5,
+        groove_width_mm: 1.85,
+        groove_depth_mm: 1.25,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-50",
+        nominal_d_mm: 50.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 53.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-52",
+        nominal_d_mm: 52.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 55.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-58",
+        nominal_d_mm: 58.0,
+        ring_thickness_mm: 2.0,
+        groove_dia_mm: 61.0,
+        groove_width_mm: 2.15,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-65",
+        nominal_d_mm: 65.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 68.0,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-66",
+        nominal_d_mm: 66.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 69.0,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-72",
+        nominal_d_mm: 72.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 75.0,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.50,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-76",
+        nominal_d_mm: 76.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 79.2,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.60,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-78",
+        nominal_d_mm: 78.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 81.2,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.60,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-80",
+        nominal_d_mm: 80.0,
+        ring_thickness_mm: 2.5,
+        groove_dia_mm: 83.5,
+        groove_width_mm: 2.65,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-86",
+        nominal_d_mm: 86.0,
+        ring_thickness_mm: 3.0,
+        groove_dia_mm: 89.5,
+        groove_width_mm: 3.15,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-90",
+        nominal_d_mm: 90.0,
+        ring_thickness_mm: 3.0,
+        groove_dia_mm: 93.5,
+        groove_width_mm: 3.15,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-95",
+        nominal_d_mm: 95.0,
+        ring_thickness_mm: 3.0,
+        groove_dia_mm: 98.5,
+        groove_width_mm: 3.15,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-96",
+        nominal_d_mm: 96.0,
+        ring_thickness_mm: 3.0,
+        groove_dia_mm: 99.5,
+        groove_width_mm: 3.15,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-100",
+        nominal_d_mm: 100.0,
+        ring_thickness_mm: 3.0,
+        groove_dia_mm: 103.5,
+        groove_width_mm: 3.15,
+        groove_depth_mm: 1.75,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-106",
+        nominal_d_mm: 106.0,
+        ring_thickness_mm: 4.0,
+        groove_dia_mm: 110.0,
+        groove_width_mm: 4.15,
+        groove_depth_mm: 2.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-110",
+        nominal_d_mm: 110.0,
+        ring_thickness_mm: 4.0,
+        groove_dia_mm: 114.0,
+        groove_width_mm: 4.15,
+        groove_depth_mm: 2.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-116",
+        nominal_d_mm: 116.0,
+        ring_thickness_mm: 4.0,
+        groove_dia_mm: 120.0,
+        groove_width_mm: 4.15,
+        groove_depth_mm: 2.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-120",
+        nominal_d_mm: 120.0,
+        ring_thickness_mm: 4.0,
+        groove_dia_mm: 124.0,
+        groove_width_mm: 4.15,
+        groove_depth_mm: 2.00,
+    },
+    CirclipSpec {
+        kind: CirclipKind::Din472Internal,
+        sku: "DIN472-130",
+        nominal_d_mm: 130.0,
+        ring_thickness_mm: 4.0,
+        groove_dia_mm: 134.0,
+        groove_width_mm: 4.15,
+        groove_depth_mm: 2.00,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -446,9 +1618,10 @@ pub fn effective_thread_prep(design: &ActuatorDesign) -> ResolvedThreadPrep {
 pub fn screw_hole_spec(screw: &Din912ScrewSpec, prep: ResolvedThreadPrep) -> (f32, &'static str) {
     match prep {
         ResolvedThreadPrep::IsoDirectTap => (screw.tap_drill_mm, "ISO 239 Tap Drill + 6H Tap"),
-        ResolvedThreadPrep::HelicoilInsert => {
-            (screw.helicoil_tap_drill_mm, "Helicoil STI Tap + Wire Insert")
-        }
+        ResolvedThreadPrep::HelicoilInsert => (
+            screw.helicoil_tap_drill_mm,
+            "Helicoil STI Tap + Wire Insert",
+        ),
         ResolvedThreadPrep::HeatSetBrassInsert => {
             (screw.heatset_bore_mm, "Press-Solder Heat-Set Brass Insert")
         }
@@ -552,10 +1725,18 @@ pub fn nearest_shaft_seal(shaft_od_mm: f32, housing_id_mm: f32) -> &'static Seal
         .min_by(|a, b| {
             let pen_a = (a.bore_mm - shaft_od_mm).abs() * 2.5
                 + (a.od_mm - housing_id_mm).abs()
-                + if a.od_mm > housing_id_mm + 0.1 { 80.0 } else { 0.0 };
+                + if a.od_mm > housing_id_mm + 0.1 {
+                    80.0
+                } else {
+                    0.0
+                };
             let pen_b = (b.bore_mm - shaft_od_mm).abs() * 2.5
                 + (b.od_mm - housing_id_mm).abs()
-                + if b.od_mm > housing_id_mm + 0.1 { 80.0 } else { 0.0 };
+                + if b.od_mm > housing_id_mm + 0.1 {
+                    80.0
+                } else {
+                    0.0
+                };
             pen_a.total_cmp(&pen_b)
         })
         .unwrap_or(&SHAFT_SEALS[3])
@@ -598,11 +1779,18 @@ pub fn snap_pin_length(spec: &'static Din6325PinSpec, target_len_mm: f32) -> f32
     spec.lengths_mm
         .iter()
         .copied()
-        .min_by(|a, b| (a - target_len_mm).abs().total_cmp(&(b - target_len_mm).abs()))
+        .min_by(|a, b| {
+            (a - target_len_mm)
+                .abs()
+                .total_cmp(&(b - target_len_mm).abs())
+        })
         .unwrap_or(10.0)
 }
 
-pub fn nearest_thin_or_crossed_bearing(target_od_mm: f32, prefer_crossed: bool) -> &'static BearingSpec {
+pub fn nearest_thin_or_crossed_bearing(
+    target_od_mm: f32,
+    prefer_crossed: bool,
+) -> &'static BearingSpec {
     nearest_thin_or_crossed_bearing_for_bore(target_od_mm, 0.0, prefer_crossed)
 }
 
@@ -638,10 +1826,18 @@ pub fn nearest_thin_or_crossed_bearing_for_bore(
         .chain(ISO_6700_BEARINGS.iter())
         .min_by(|a, b| {
             let da = (a.od_mm - target_od_mm).abs()
-                + if a.od_mm > target_od_mm + 0.25 { 50.0 } else { 0.0 }
+                + if a.od_mm > target_od_mm + 0.25 {
+                    50.0
+                } else {
+                    0.0
+                }
                 + if a.bore_mm < min_bore_mm { 15.0 } else { 0.0 };
             let db = (b.od_mm - target_od_mm).abs()
-                + if b.od_mm > target_od_mm + 0.25 { 50.0 } else { 0.0 }
+                + if b.od_mm > target_od_mm + 0.25 {
+                    50.0
+                } else {
+                    0.0
+                }
                 + if b.bore_mm < min_bore_mm { 15.0 } else { 0.0 };
             da.total_cmp(&db)
         })
@@ -654,37 +1850,60 @@ pub fn nearest_rotor_bearing(target_bore_mm: f32, max_od_mm: f32) -> &'static Be
         .chain(ISO_6700_BEARINGS.iter())
         .chain(ISO_6800_BEARINGS.iter())
         .filter(|b| b.od_mm <= max_od_mm.max(10.5))
-        .min_by(|a, b| (a.bore_mm - target_bore_mm).abs().total_cmp(&(b.bore_mm - target_bore_mm).abs()))
+        .min_by(|a, b| {
+            (a.bore_mm - target_bore_mm)
+                .abs()
+                .total_cmp(&(b.bore_mm - target_bore_mm).abs())
+        })
         .unwrap_or(&ISO_MINI_BEARINGS[0])
 }
 
-pub fn nearest_planet_or_cam_bearing(target_od_mm: f32, avail_width_mm: f32) -> &'static BearingSpec {
+pub fn nearest_planet_or_cam_bearing(
+    target_od_mm: f32,
+    avail_width_mm: f32,
+) -> &'static BearingSpec {
     NEEDLE_CUP_BEARINGS
         .iter()
         .filter(|b| b.width_mm <= avail_width_mm + 1.2)
         .chain(ISO_6700_BEARINGS.iter())
-        .min_by(|a, b| (a.od_mm - target_od_mm).abs().total_cmp(&(b.od_mm - target_od_mm).abs()))
+        .min_by(|a, b| {
+            (a.od_mm - target_od_mm)
+                .abs()
+                .total_cmp(&(b.od_mm - target_od_mm).abs())
+        })
         .unwrap_or(&NEEDLE_CUP_BEARINGS[3])
 }
 
 pub fn nearest_din471_circlip(shaft_dia_mm: f32) -> &'static CirclipSpec {
     DIN_471_EXTERNAL_CIRCLIPS
         .iter()
-        .min_by(|a, b| (a.nominal_d_mm - shaft_dia_mm).abs().total_cmp(&(b.nominal_d_mm - shaft_dia_mm).abs()))
+        .min_by(|a, b| {
+            (a.nominal_d_mm - shaft_dia_mm)
+                .abs()
+                .total_cmp(&(b.nominal_d_mm - shaft_dia_mm).abs())
+        })
         .unwrap_or(&DIN_471_EXTERNAL_CIRCLIPS[0])
 }
 
 pub fn nearest_din472_circlip(bore_dia_mm: f32) -> &'static CirclipSpec {
     DIN_472_INTERNAL_CIRCLIPS
         .iter()
-        .min_by(|a, b| (a.nominal_d_mm - bore_dia_mm).abs().total_cmp(&(b.nominal_d_mm - bore_dia_mm).abs()))
+        .min_by(|a, b| {
+            (a.nominal_d_mm - bore_dia_mm)
+                .abs()
+                .total_cmp(&(b.nominal_d_mm - bore_dia_mm).abs())
+        })
         .unwrap_or(&DIN_472_INTERNAL_CIRCLIPS[4])
 }
 
 pub fn nearest_frameless_kit(stator_od_mm: f32) -> &'static FramelessMotorKit {
     FRAMELESS_MOTOR_KITS
         .iter()
-        .min_by(|a, b| (a.od_mm - stator_od_mm).abs().total_cmp(&(b.od_mm - stator_od_mm).abs()))
+        .min_by(|a, b| {
+            (a.od_mm - stator_od_mm)
+                .abs()
+                .total_cmp(&(b.od_mm - stator_od_mm).abs())
+        })
         .unwrap_or(&FRAMELESS_MOTOR_KITS[1])
 }
 
@@ -692,8 +1911,13 @@ pub fn find_frameless_kit(sku: &str) -> Option<&'static FramelessMotorKit> {
     FRAMELESS_MOTOR_KITS.iter().find(|k| k.sku == sku)
 }
 
-/// Deterministic resolver binding the active actuator geometry to standard COTS hardware.
-pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> ResolvedCotsBom {
+/// Deterministic resolver binding the active actuator geometry to standard COTS hardware,
+/// reusing a precomputed `EmagAnalysis` so `analyze_stator_emag` is never duplicated.
+pub fn resolve_cots_bom_with_emag(
+    design: &ActuatorDesign,
+    housing_id_mm: f32,
+    emag: &super::emag::EmagAnalysis,
+) -> ResolvedCotsBom {
     let housing_bolt = nearest_din912(design.housing.mounting_bolt_dia_mm);
     let output_bolt = nearest_din912(design.housing.output_bolt_dia_mm);
     let ring_bolt = if housing_id_mm >= 90.0 {
@@ -710,7 +1934,7 @@ pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> Resolved
 
     let min_carrier_bore_mm = match &design.gearbox {
         GearboxSpec::Planetary(g) => {
-            let orbit_r = 0.5 * (g.sun_teeth + g.planet_teeth) as f32 * g.module_mm;
+            let orbit_r = g.carrier_orbit_radius_mm();
             2.0 * (orbit_r + 0.5 * g.planet_bore_mm + 1.2)
         }
         GearboxSpec::Cycloidal(c) => c.output_pin_circle_mm + c.output_pin_dia_mm + 2.4,
@@ -721,7 +1945,8 @@ pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> Resolved
         true,
     );
     let max_rotor_brg_od = (design.motor.effective_inner_bore_mm() - 1.8).max(10.5);
-    let rotor_bearing = nearest_rotor_bearing(design.gearbox.input_bore_mm() + 3.0, max_rotor_brg_od);
+    let rotor_bearing =
+        nearest_rotor_bearing(design.gearbox.input_bore_mm() + 3.0, max_rotor_brg_od);
 
     let (planet_or_cam_bearing, planet_or_cam_bearing_count, raw_pin_dia, raw_pin_len) =
         match &design.gearbox {
@@ -750,16 +1975,21 @@ pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> Resolved
     let rotor_shaft_circlip = nearest_din471_circlip(rotor_bearing.bore_mm);
     let housing_bore_circlip = nearest_din472_circlip(main_output_bearing.od_mm);
     let planet_pin_eclip = nearest_din6799_eclip(planet_or_output_pin.diameter_mm);
-    let output_lip_seal = nearest_shaft_seal(main_output_bearing.bore_mm, main_output_bearing.od_mm);
+    let output_lip_seal =
+        nearest_shaft_seal(main_output_bearing.bore_mm, main_output_bearing.od_mm);
 
-    let pole_count = (design.motor.pole_pairs * 2).max(4);
-    let airgap_r = 0.5 * design.motor.stator_od_mm + BEARINGS_MAGNET_GAP_DEFAULT_MM;
-    let pole_pitch_mm = std::f32::consts::TAU * airgap_r / pole_count as f32;
-    let rotor_block_magnet = nearest_n52sh_block_magnet(
-        design.motor.stator_height_mm,
-        pole_pitch_mm,
-        2.0,
-    );
+    let pole_count = (design.motor.pole_pairs.clamp(6, 24) * 2) as usize;
+    let bell_or = 0.5 * (design.motor.stator_od_mm + 10.0);
+    let bi_t = design
+        .manufacturing
+        .rotor_back_iron_thickness_mm
+        .clamp(1.5, 3.2);
+    let bell_ir = (bell_or - bi_t).max(0.5 * design.motor.stator_od_mm + 2.1);
+    let mag_ir = (0.5 * design.motor.stator_od_mm + 0.65).max(4.0);
+    let pole_pitch_mm = std::f32::consts::TAU * mag_ir / pole_count as f32;
+    let target_mag_t = (bell_ir - mag_ir).clamp(1.2, 3.2);
+    let rotor_block_magnet =
+        nearest_n52sh_block_magnet(design.motor.stator_height_mm, pole_pitch_mm, target_mag_t);
 
     let housing_bolt_length_mm = snap_screw_length_mm(design.housing.flange_thickness_mm + 7.5);
     let output_bolt_length_mm = snap_screw_length_mm(design.housing.flange_thickness_mm + 5.5);
@@ -768,13 +1998,11 @@ pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> Resolved
     let coupler_screw_length_mm = snap_screw_length_mm(8.0);
 
     let frameless_kit = match &design.manufacturing.motor_source {
-        MotorSourceMode::FramelessCotsKit { kit_sku } => {
-            find_frameless_kit(kit_sku).or_else(|| Some(nearest_frameless_kit(design.motor.stator_od_mm)))
-        }
+        MotorSourceMode::FramelessCotsKit { kit_sku } => find_frameless_kit(kit_sku)
+            .or_else(|| Some(nearest_frameless_kit(design.motor.stator_od_mm))),
         MotorSourceMode::CustomLaminationDxf => None,
     };
 
-    let emag = super::emag::analyze_stator_emag(design);
     let recommended_awg = emag.wire_spec.awg;
     let recommended_strands = emag.strands_in_hand;
     let recommended_turns_per_coil = emag.turns_per_coil;
@@ -813,4 +2041,10 @@ pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> Resolved
         recommended_strands,
         recommended_turns_per_coil,
     }
+}
+
+/// Convenience wrapper computing `EmagAnalysis` on demand when not already available.
+pub fn resolve_cots_bom(design: &ActuatorDesign, housing_id_mm: f32) -> ResolvedCotsBom {
+    let emag = super::emag::analyze_stator_emag(design);
+    resolve_cots_bom_with_emag(design, housing_id_mm, &emag)
 }

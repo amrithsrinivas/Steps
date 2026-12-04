@@ -1,6 +1,10 @@
-use super::cots::{BearingSeries, ResolvedCotsBom, nearest_din6325_pin, resolve_cots_bom};
+use super::cots::{
+    BearingSeries, ResolvedCotsBom, nearest_din6325_pin, resolve_cots_bom_with_emag,
+};
 use super::emag::{EmagAnalysis, analyze_stator_emag};
-use super::params::{ActuatorDesign, EngineeringMode, GearboxSpec, PartFabMethod, StatorTopology};
+use super::params::{
+    ActuatorDesign, EngineeringMode, GearboxSpec, MaterialPreset, PartFabMethod, StatorTopology,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueSeverity {
@@ -54,10 +58,50 @@ pub struct MassBreakdown {
     pub reflected_inertia_kg_m2: f32,
 }
 
+/// Single source of truth for axial Z-stack and radial layout bounds (millimeters),
+/// computed once inside `validate_design` and shared by CAD builders, exporters, and viewport bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActuatorEnvelope {
+    pub driver_bay_mm: f32,
+    pub pcb_thickness_mm: f32,
+    pub z_gear_bot: f32,
+    pub z_gear_top: f32,
+    pub z_carrier_bot: f32,
+    pub z_carrier_top: f32,
+    pub z_out_brg_bot: f32,
+    pub z_out_brg_top: f32,
+    pub z_motor_top: f32,
+    pub z_motor_bot: f32,
+    pub z_pcb_top: f32,
+    pub z_pcb_bot: f32,
+    pub z_endbell_top: f32,
+    pub z_endbell_bot: f32,
+    pub stator_z0: f32,
+    pub stator_z1: f32,
+    pub z_rear_brg_0: f32,
+    pub z_rear_brg_1: f32,
+    pub housing_inner_r: f32,
+    pub housing_outer_r: f32,
+    pub mnt_bolt_pcd_r: f32,
+    pub flange_outer_r: f32,
+    pub ring_pocket_r: f32,
+    pub insert_or: f32,
+    /// Shared anti-rotation dowel layout `(pin_pcd_r, pin_r, count)` for split `RingGearInsert`,
+    /// derived strictly from `insert_or` so `gearbox.rs`, `parts.rs`, and `bom.rs` never diverge.
+    pub ring_insert_dowels: Option<(f32, f32, u32)>,
+    pub carrier_od_r: f32,
+    pub coupler_bolt_pcd_r: Option<f32>,
+    pub mag_ir: f32,
+    pub mag_ro: f32,
+    pub z_mag_bot: f32,
+    pub z_mag_top: f32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationReport {
     pub issues: Vec<ValidationIssue>,
     pub dims: DerivedDimensions,
+    pub envelope: ActuatorEnvelope,
     pub mass: MassBreakdown,
     pub cots: ResolvedCotsBom,
     pub emag: EmagAnalysis,
@@ -65,11 +109,11 @@ pub struct ValidationReport {
     pub bearing_l10h_hours: f32,
     /// Static overturning moment safety factor C0 / P_peak on main output bearing.
     pub moment_safety_factor: f32,
-    /// Peak-torque pin/carrier dowel shear safety factor.
+    /// Peak-torque pin/carrier dowel shear, bearing crushing & cantilever bending safety factor.
     pub pin_shear_sf: f32,
     /// Motor-to-sun clamp/key slip safety factor at peak motor torque.
     pub coupler_slip_sf: f32,
-    /// True if stator tooth and yoke flux remain below 1.85 T silicon steel saturation knee.
+    /// True if stator tooth, stator yoke, and rotor yoke flux remain below 1.85 T saturation knee.
     pub tooth_saturation_ok: bool,
     pub dfm_ready: bool,
 }
@@ -98,6 +142,9 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     let rotor_bell_height = m.rotor_bell_height_mm();
     let gear_face_total = design.gearbox.face_width_total_mm();
 
+    // Compute EMAG once and reuse for COTS resolution and validation
+    let emag = analyze_stator_emag(design);
+
     let mut issues = Vec::new();
     let (
         gear_ratio,
@@ -119,9 +166,9 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             let ring_p = mod_mm * g.ring_teeth as f32;
             let s_root = g.sun_root_dia_mm();
             let p_root = g.planet_root_dia_mm();
-            let p_tip = planet_p + 2.0 * mod_mm * (1.0 + g.profile_shift_planet);
+            let p_tip = g.planet_tip_dia_mm();
             let r_root = g.ring_root_dia_mm();
-            let orb = 0.5 * (sun_p + planet_p);
+            let orb = g.carrier_orbit_radius_mm();
             let tip_clr = if g.num_planets > 1 {
                 let center_dist = 2.0 * orb * (std::f32::consts::PI / g.num_planets as f32).sin();
                 center_dist - p_tip
@@ -201,6 +248,17 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
                     ),
                 });
             }
+            let planet_eff = g.planet_teeth as f32 + 2.0 * g.profile_shift_planet / (sin_a * sin_a);
+            if planet_eff < min_no_undercut - 0.5 {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Warning,
+                    title: "Planet gear tooth undercut risk".to_string(),
+                    detail: format!(
+                        "Z_p={} with x_p={:.2} is below undercut limit ({:.1}). Increase planet teeth or profile shift.",
+                        g.planet_teeth, g.profile_shift_planet, min_no_undercut
+                    ),
+                });
+            }
             if s_root - g.sun_bore_mm < 1.6 {
                 issues.push(ValidationIssue {
                     severity: IssueSeverity::Error,
@@ -265,8 +323,9 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             let ring_outer_seat = c.min_housing_id_mm();
             let h_id = ring_outer_seat.max(rotor_bell_od + 3.0);
 
-            let pin_chord =
-                2.0 * c.pin_circle_radius_mm * (std::f32::consts::PI / c.pin_count.max(3) as f32).sin();
+            let pin_chord = 2.0
+                * c.pin_circle_radius_mm
+                * (std::f32::consts::PI / c.pin_count.max(3) as f32).sin();
             let roller_clr = pin_chord - 2.0 * c.roller_radius_mm;
             let curvature_k1 = c.profile_curvature_ratio();
             let disc_hole_r = c.disc_output_hole_radius_mm();
@@ -324,13 +383,15 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             }
             let min_rho = c.min_profile_curvature_radius_mm();
             let eff_roller_r = c.roller_radius_mm + 0.5 * c.backlash_mm;
-            if eff_roller_r >= min_rho * 0.96 {
+            // Aligned with `gearbox.rs::cycloidal_disc_outer_profile` (0.86 * min_rho) so geometry
+            // never silently diverges from the outer roller pins without flagging a validation error.
+            if eff_roller_r >= min_rho * 0.86 {
                 issues.push(ValidationIssue {
                     severity: IssueSeverity::Error,
                     title: "Roller radius causes cycloid lobe undercutting".to_string(),
                     detail: format!(
-                        "Effective roller radius ({:.2} mm) reaches/exceeds epitrochoid curvature radius ({:.2} mm). Reduce roller radius or eccentricity.",
-                        eff_roller_r, min_rho
+                        "Effective roller radius ({:.2} mm) reaches/exceeds 0.86 * epitrochoid curvature radius ({:.2} mm). Reduce roller radius or eccentricity.",
+                        eff_roller_r, min_rho * 0.86
                     ),
                 });
             }
@@ -420,14 +481,178 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     };
 
     let housing_od = housing_id + 2.0 * h.wall_thickness_mm;
-    let cots = resolve_cots_bom(design, housing_id);
+    let cots = resolve_cots_bom_with_emag(design, housing_id, &emag);
     let endbell_od = design.effective_endbell_od_mm(housing_od, &cots);
-    let total_length = h.flange_thickness_mm * 2.0
-        + rotor_bell_height
-        + gear_face_total
-        + driver_bay_mm
-        + 1.6
-        + h.axial_clearance_mm * 4.0;
+
+    // Unified single-source-of-truth axial & radial envelope
+    let pcb_thickness_mm = 1.6_f32;
+    let z_gear_bot = 0.0_f32;
+    let z_gear_top = gear_face_total;
+    let z_carrier_bot = z_gear_top + h.axial_clearance_mm;
+    let out_brg_w = cots.main_output_bearing.width_mm.max(4.0);
+    let z_out_brg_bot = z_carrier_bot;
+    let z_out_brg_top = z_carrier_bot + out_brg_w;
+    let z_carrier_top = z_out_brg_top.max(z_carrier_bot + h.flange_thickness_mm);
+
+    let z_motor_top = -h.axial_clearance_mm.max(0.2);
+    let z_motor_bot = z_motor_top - rotor_bell_height;
+    let z_pcb_top = z_motor_bot - h.axial_clearance_mm;
+    let z_pcb_bot = z_pcb_top - pcb_thickness_mm;
+    let z_endbell_top = z_pcb_bot - driver_bay_mm;
+    let z_endbell_bot = z_endbell_top - h.flange_thickness_mm;
+
+    let ovh = m.stator_topology.axial_overhang_mm();
+    let stator_z0 = z_motor_bot + 2.5 + ovh + 0.4;
+    let stator_z1 = stator_z0 + m.stator_height_mm.max(4.0);
+
+    // Ensure rear bearing sits high enough inside RearEndbell that the retaining circlip + shaft tip
+    // remain strictly flush/above `z_endbell_bot` (never protruding below the rear mounting face).
+    let rear_clip_w = cots.rotor_shaft_circlip.groove_width_mm.clamp(0.7, 2.2);
+    let rear_brg_w = cots
+        .rotor_bearing
+        .width_mm
+        .clamp(3.0, h.flange_thickness_mm + 2.2);
+    let z_rear_brg_0 = z_endbell_bot + rear_clip_w + 1.05;
+    let z_rear_brg_1 = z_rear_brg_0 + rear_brg_w;
+
+    let housing_inner_r = 0.5 * housing_id;
+    let housing_outer_r = 0.5 * housing_od;
+    let mnt_bolt_pcd_r = housing_outer_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
+    let flange_outer_r = mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 1.6;
+    let out_brg_or_nom = 0.5 * cots.main_output_bearing.od_mm;
+    let ring_inner_lim = match &design.gearbox {
+        GearboxSpec::Planetary(_) => 0.5 * ring_root,
+        GearboxSpec::Cycloidal(c) => c.pin_circle_radius_mm + c.roller_radius_mm,
+    };
+    let ring_pocket_r = housing_inner_r
+        .max(out_brg_or_nom + 1.2)
+        .max(ring_inner_lim + 1.1);
+    let insert_or = if design.manufacturing.split_ring_housing {
+        (ring_pocket_r - 0.14).max(ring_inner_lim + 0.45)
+    } else {
+        // Monolithic housing: embed ring teeth / pin ring cleanly inside barrel wall (zero air gap!)
+        (ring_pocket_r + (0.4 * h.wall_thickness_mm).clamp(0.4, 1.5))
+            .min(housing_outer_r - 0.45)
+            .max(ring_pocket_r + 0.35)
+    };
+    let ring_insert_dowels = if design.manufacturing.split_ring_housing {
+        let wall = (insert_or - ring_inner_lim).max(0.0);
+        if wall >= 2.2 {
+            let pin_pcd_r = 0.5 * (ring_inner_lim + insert_or);
+            let pin_r = (0.5 * cots.dowel_pin.diameter_mm).min(wall * 0.32).max(0.75);
+            let pin_cnt = h.mounting_bolt_count.clamp(4, 12);
+            Some((pin_pcd_r, pin_r, pin_cnt))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let carrier_od_r = (0.5 * cots.main_output_bearing.bore_mm - 0.12)
+        .min(ring_pocket_r - 2.0)
+        .max(8.0);
+
+    let bell_or = 0.5 * rotor_bell_od;
+    let bi_t_geom = design
+        .manufacturing
+        .rotor_back_iron_thickness_mm
+        .clamp(1.5, 3.2);
+    let bell_ir = (bell_or - bi_t_geom).max(0.5 * m.stator_od_mm + 2.1);
+    let mag_ir = (0.5 * m.stator_od_mm + 0.65).max(4.0);
+    let z_mag_bot = (z_motor_bot + 1.0).min(z_motor_top - 4.0);
+    let z_mag_top = (z_motor_top - 2.65).max(z_mag_bot + 1.8);
+    let mag_ro = if design.manufacturing.use_standard_block_magnets
+        && !design.manufacturing.motor_source.is_frameless_kit()
+    {
+        (mag_ir + cots.rotor_block_magnet.thickness_mm)
+            .min(bell_ir - 0.05)
+            .max(mag_ir + 0.6)
+    } else {
+        (bell_ir - 0.06).max(mag_ir + 0.6)
+    };
+
+    let hub_ir = (0.5 * design.gearbox.input_bore_mm()).clamp(1.5, mag_ir - 3.5);
+    let shaft_brg_r = (0.5 * cots.rotor_bearing.bore_mm - 0.08).max(hub_ir + 0.85);
+    let shaft_sh_r = (shaft_brg_r + cots.rotor_bearing.shoulder_min_radial_mm)
+        .min(0.5 * cots.rotor_bearing.od_mm - 0.8)
+        .max(shaft_brg_r + 0.45);
+    let coupler_r_cand = (shaft_sh_r + 2.8).min(mag_ir - 3.0);
+    let coupler_bolt_pcd_r =
+        if coupler_r_cand - shaft_sh_r >= 2.0 && (mag_ir - coupler_r_cand) >= 2.2 {
+            Some(coupler_r_cand)
+        } else {
+            None
+        };
+
+    let envelope = ActuatorEnvelope {
+        driver_bay_mm,
+        pcb_thickness_mm,
+        z_gear_bot,
+        z_gear_top,
+        z_carrier_bot,
+        z_carrier_top,
+        z_out_brg_bot,
+        z_out_brg_top,
+        z_motor_top,
+        z_motor_bot,
+        z_pcb_top,
+        z_pcb_bot,
+        z_endbell_top,
+        z_endbell_bot,
+        stator_z0,
+        stator_z1,
+        z_rear_brg_0,
+        z_rear_brg_1,
+        housing_inner_r,
+        housing_outer_r,
+        mnt_bolt_pcd_r,
+        flange_outer_r,
+        ring_pocket_r,
+        insert_or,
+        ring_insert_dowels,
+        carrier_od_r,
+        coupler_bolt_pcd_r,
+        mag_ir,
+        mag_ro,
+        z_mag_bot,
+        z_mag_top,
+    };
+
+    // Exact axial total length from rear endbell mounting face to front output bearing/carrier top
+    let total_length = z_out_brg_top.max(z_carrier_top) - z_endbell_bot;
+
+    // In CustomUnconstrained mode, check cycloidal disc holes against the resolved COTS pin & cam bearing
+    if let GearboxSpec::Cycloidal(c) = &design.gearbox {
+        let actual_pin_d = if design.manufacturing.engineering_mode == EngineeringMode::CotsSnapped
+        {
+            cots.planet_or_output_pin.diameter_mm
+        } else {
+            c.output_pin_dia_mm
+        };
+        let actual_cam_od = if design.manufacturing.engineering_mode == EngineeringMode::CotsSnapped
+        {
+            cots.planet_or_cam_bearing.od_mm
+        } else {
+            c.cam_bearing_od_mm
+        };
+        let disc_hole_r_eff = c.disc_output_hole_radius_for_pin_mm(actual_pin_d);
+        let hole_inner_r_eff = 0.5 * c.output_pin_circle_mm - disc_hole_r_eff;
+        let cam_outer_r_eff = 0.5 * actual_cam_od + c.eccentricity_mm;
+        if hole_inner_r_eff - cam_outer_r_eff < 1.2
+            && !issues.iter().any(|i| i.title.contains("eccentric bore"))
+        {
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Error,
+                title: "Output holes break into eccentric bore".to_string(),
+                detail: format!(
+                    "Resolved cam bearing OD ({:.1} mm) and Ø{:.1} mm output pins leave only {:.2} mm radial web.",
+                    actual_cam_od,
+                    actual_pin_d,
+                    hole_inner_r_eff - cam_outer_r_eff
+                ),
+            });
+        }
+    }
 
     // Shared + topology-specific stator validations
     if m.stator_id_mm >= m.stator_od_mm - 6.0 {
@@ -614,7 +839,8 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     }
 
     let mnt_bolt_pcd_r = 0.5 * housing_od + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
-    let endbell_edge_clr = 0.5 * endbell_od - (mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm);
+    let endbell_edge_clr =
+        0.5 * endbell_od - (mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm);
     if endbell_edge_clr < 0.25 {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Error,
@@ -719,9 +945,15 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
         && g.helix_angle_deg.abs() > 0.1
     {
         let edm_or_stamp = |m: PartFabMethod| {
-            matches!(m, PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet)
+            matches!(
+                m,
+                PartFabMethod::WireEdm | PartFabMethod::StampedOrLaserSheet
+            )
         };
-        if edm_or_stamp(pm.sun_or_cam) || edm_or_stamp(pm.planet_or_disc) || edm_or_stamp(pm.ring_insert) {
+        if edm_or_stamp(pm.sun_or_cam)
+            || edm_or_stamp(pm.planet_or_disc)
+            || edm_or_stamp(pm.ring_insert)
+        {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Error,
                 title: "Helical gear cannot be Wire-EDM cut or stamped".to_string(),
@@ -784,8 +1016,7 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
         });
     }
 
-    // Coupled Electromagnetics, Magnetic Circuit & Torque Transmission Safety Factors
-    let emag = analyze_stator_emag(design);
+    // Coupled Electromagnetics, Magnetic Circuit & Torque Transmission Safety Factors (reusing `emag`)
     if !mfg.motor_source.is_frameless_kit() && emag.actual_copper_fill > 0.62 {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Warning,
@@ -799,18 +1030,22 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             ),
         });
     }
-    let tooth_saturation_ok = emag.tooth_flux_b_t <= 1.85 && emag.stator_yoke_flux_b_t <= 1.85;
-    if !mfg.motor_source.is_frameless_kit() && mfg.rotor_back_iron_thickness_mm < 1.5 {
+    let tooth_saturation_ok = emag.tooth_flux_b_t <= 1.85
+        && emag.stator_yoke_flux_b_t <= 1.85
+        && emag.rotor_yoke_flux_b_t <= 1.85;
+    if !mfg.motor_source.is_frameless_kit() && emag.rotor_yoke_flux_b_t > 1.85 {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Warning,
-            title: "Thin rotor steel flux-return sleeve".to_string(),
+            title: "Rotor steel flux-return sleeve saturates".to_string(),
             detail: format!(
-                "Rotor steel back-iron ({:.1} mm) < 1.5 mm saturates and degrades airgap flux (B_yoke = {:.2} T).",
+                "Rotor steel back-iron ({:.1} mm) reaches B_rotor_yoke = {:.2} T (> 1.85 T knee), derating airgap flux.",
                 mfg.rotor_back_iron_thickness_mm, emag.rotor_yoke_flux_b_t
             ),
         });
     }
-    if !tooth_saturation_ok && mfg.motor_source == super::params::MotorSourceMode::CustomLaminationDxf {
+    if (!tooth_saturation_ok && (emag.tooth_flux_b_t > 1.85 || emag.stator_yoke_flux_b_t > 1.85))
+        && mfg.motor_source == super::params::MotorSourceMode::CustomLaminationDxf
+    {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Warning,
             title: "Stator tooth/yoke approaches magnetic saturation".to_string(),
@@ -821,9 +1056,9 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
         });
     }
     let pole_count = (m.pole_pairs * 2).max(4);
-    let pole_pitch_mm =
-        std::f32::consts::TAU * (0.5 * m.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM)
-            / pole_count as f32;
+    let pole_pitch_mm = std::f32::consts::TAU
+        * (0.5 * m.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM)
+        / pole_count as f32;
     if mfg.use_standard_block_magnets
         && !mfg.motor_source.is_frameless_kit()
         && cots.rotor_block_magnet.width_mm > pole_pitch_mm * 0.94
@@ -833,12 +1068,15 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             title: "Standard N52SH block magnet exceeds pole pitch".to_string(),
             detail: format!(
                 "{} width ({:.1} mm) is wide for {:.1} mm pole pitch at {} poles.",
-                cots.rotor_block_magnet.sku, cots.rotor_block_magnet.width_mm, pole_pitch_mm, pole_count
+                cots.rotor_block_magnet.sku,
+                cots.rotor_block_magnet.width_mm,
+                pole_pitch_mm,
+                pole_count
             ),
         });
     }
 
-    // ISO 281 Output Bearing Life (L10h), Overturning Moment S0, Pin Shear SF, and Sun Coupler Slip SF
+    // ISO 281 Output Bearing Life (L10h), Overturning Moment S0, Pin Shear/Bearing SF, and Sun Coupler Slip SF
     let eff_est = match &design.gearbox {
         GearboxSpec::Planetary(_) => 0.91,
         GearboxSpec::Cycloidal(_) => 0.87,
@@ -849,19 +1087,42 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     let arm_m = (mfg.load_moment_arm_mm.clamp(25.0, 1000.0)) * 1e-3;
     let d_pw_m = (0.5 * (cots.main_output_bearing.bore_mm + cots.main_output_bearing.od_mm) * 1e-3)
         .max(0.015);
-    let moment_factor = if matches!(
+    let (moment_factor, axial_y_factor) = if matches!(
         cots.main_output_bearing.series,
         BearingSeries::CrossedRollerRa | BearingSeries::CrossedRollerRb
     ) {
-        2.0
+        (2.0_f32, 0.45_f32)
     } else {
-        2.6
+        (2.6_f32, 1.45_f32)
     };
-    let p_cont_kn = ((cont_out_torque / arm_m) + moment_factor * cont_out_torque / d_pw_m) * 1e-3;
-    let p_peak_kn = ((peak_out_torque / arm_m) + moment_factor * peak_out_torque / d_pw_m) * 1e-3;
+    // Helical gear axial thrust F_a = F_t * tan(beta) adds directly to bearing equivalent load P = X*F_r + Y*F_a
+    let (fa_cont_n, fa_peak_n) = match &design.gearbox {
+        GearboxSpec::Planetary(g) if g.helix_angle_deg.abs() > 0.1 => {
+            let beta = g.helix_angle_deg.abs().to_radians();
+            let (r_ws, _, _) = g.working_pitch_radii_mm();
+            let r_s_m = (r_ws * 1e-3).max(0.002);
+            let cont_motor_t = (m.cont_current_a * kt_eff).max(0.05);
+            let peak_motor_t = (m.peak_current_a * kt_eff).max(0.05);
+            (
+                (cont_motor_t / r_s_m) * beta.tan(),
+                (peak_motor_t / r_s_m) * beta.tan(),
+            )
+        }
+        _ => (0.0, 0.0),
+    };
+    let p_cont_kn = ((cont_out_torque / arm_m)
+        + moment_factor * cont_out_torque / d_pw_m
+        + axial_y_factor * fa_cont_n)
+        * 1e-3;
+    let p_peak_kn = ((peak_out_torque / arm_m)
+        + moment_factor * peak_out_torque / d_pw_m
+        + axial_y_factor * fa_peak_n)
+        * 1e-3;
     let life_exp = if matches!(
         cots.main_output_bearing.series,
-        BearingSeries::CrossedRollerRa | BearingSeries::CrossedRollerRb | BearingSeries::NeedleCupHk
+        BearingSeries::CrossedRollerRa
+            | BearingSeries::CrossedRollerRb
+            | BearingSeries::NeedleCupHk
     ) {
         10.0 / 3.0
     } else {
@@ -873,30 +1134,72 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     let moment_safety_factor =
         (cots.main_output_bearing.static_c0_kn / p_peak_kn.max(0.01)).min(99.0);
 
+    // Carrier/output pin check: minimum of hardened-pin shear, cantilevered pin bending, and carrier bore bearing crushing
     let d_pin_m = (cots.planet_or_output_pin.diameter_mm * 1e-3).max(0.002);
     let a_pin_m2 = std::f32::consts::FRAC_PI_4 * d_pin_m * d_pin_m;
-    let (eff_pins, pin_r_m) = match &design.gearbox {
-        GearboxSpec::Planetary(g) => (
-            (g.num_planets.max(1) as f32 * 0.80),
-            (dims.carrier_orbit_radius_mm * 1e-3).max(0.008),
-        ),
-        GearboxSpec::Cycloidal(c) => (
-            (c.output_pin_count.max(4) as f32 * 0.45),
-            (c.output_pin_circle_mm * 0.5e-3).max(0.008),
-        ),
+    let (eff_pins, pin_r_m, f_pin_bend_n, cantilever_arm_m) = match &design.gearbox {
+        GearboxSpec::Planetary(g) => {
+            let n_eff = g.num_planets.max(1) as f32 * 0.80;
+            let r_m = (dims.carrier_orbit_radius_mm * 1e-3).max(0.008);
+            let f_n = peak_out_torque / (r_m * n_eff);
+            let arm_m = (0.5 * g.face_width_mm + h.axial_clearance_mm) * 1e-3;
+            (n_eff, r_m, f_n, arm_m)
+        }
+        GearboxSpec::Cycloidal(c) => {
+            let n_eff = c.output_pin_count.max(4) as f32 * 0.45;
+            let r_m = (c.output_pin_circle_mm * 0.5e-3).max(0.008);
+            let discs = c.disc_count.clamp(1, 2) as f32;
+            // In a dual-disc 180-deg-phased cycloid, each disc transmits half the torque and loads
+            // opposing pins; peak bending on a single pin comes from one disc's load at its axial plane.
+            let f_n_single_disc = (peak_out_torque / discs) / (r_m * n_eff);
+            let arm_m = if c.disc_count > 1 {
+                (h.axial_clearance_mm + 1.5 * c.disc_thickness_mm + c.disc_spacing_mm()) * 1e-3
+            } else {
+                (h.axial_clearance_mm + 0.5 * c.disc_thickness_mm) * 1e-3
+            };
+            (n_eff, r_m, f_n_single_disc, arm_m)
+        }
     };
-    let shear_mpa = ((4.0 / 3.0) * (peak_out_torque / (pin_r_m * eff_pins)) / a_pin_m2) * 1e-6;
-    let pin_shear_sf = (320.0 / shear_mpa.max(0.1)).min(99.0); // 100Cr6 hardened dowel shear limit ~320 MPa
+    let f_pin_n = peak_out_torque / (pin_r_m * eff_pins);
+    let shear_mpa = ((4.0 / 3.0) * f_pin_n / a_pin_m2) * 1e-6;
+    let pin_shear_only_sf = 320.0 / shear_mpa.max(0.1); // 100Cr6 hardened dowel shear limit ~320 MPa
+    // Cantilever bending at carrier face: sigma_b = 32 * M / (pi * d^3), ~1100 MPa static allowable for HRC 60 100Cr6
+    let bend_mpa =
+        (32.0 * f_pin_bend_n * cantilever_arm_m / (std::f32::consts::PI * d_pin_m.powi(3))) * 1e-6;
+    let pin_bend_sf = 1100.0 / bend_mpa.max(0.1);
+    // Carrier pin-bore bearing crushing: sigma_brg = F / (d * t_flange)
+    let carrier_brg_allow_mpa = match design.carrier_material {
+        MaterialPreset::Steel4140 => 650.0,
+        MaterialPreset::Aluminum7075 => 340.0,
+        MaterialPreset::CarbonNylonPA12 => 105.0,
+        MaterialPreset::Petg => 52.0,
+    };
+    let engage_m = (h.flange_thickness_mm * 0.85 * 1e-3).max(0.002);
+    let brg_mpa = (f_pin_n / (d_pin_m * engage_m)) * 1e-6;
+    let carrier_brg_sf = carrier_brg_allow_mpa / brg_mpa.max(0.1);
+    let pin_shear_sf = pin_shear_only_sf
+        .min(pin_bend_sf)
+        .min(carrier_brg_sf)
+        .min(99.0);
 
+    // Rotor-to-sun/cam coupler friction slip SF (material-aware clamp preload & friction)
     let peak_motor_t = (m.peak_current_a * kt_eff).max(0.05);
-    let coupler_bolt_circle_m = (0.5
-        * (design.gearbox.input_bore_mm() + 6.4)
+    let coupler_bolt_circle_m = (envelope.coupler_bolt_pcd_r.unwrap_or_else(|| {
+        0.5 * (design.gearbox.input_bore_mm() + 6.4)
             .max(cots.rotor_bearing.bore_mm + 3.6)
             .min(m.stator_od_mm - 6.0)
-        * 1e-3)
+    }) * 1e-3)
         .max(0.006);
-    let screw_clamp_n = (cots.coupler_screw.nominal_d_mm / 3.0).powi(2) * 3200.0;
-    let coupler_torque_cap = 4.0 * screw_clamp_n * 0.16 * coupler_bolt_circle_m;
+    let (preload_scale, mu_coupler) = match design.gear_material {
+        MaterialPreset::Steel4140 => (1.00_f32, 0.16_f32),
+        MaterialPreset::Aluminum7075 => (0.65_f32, 0.15_f32),
+        MaterialPreset::CarbonNylonPA12 => (0.28_f32, 0.18_f32),
+        MaterialPreset::Petg => (0.18_f32, 0.18_f32),
+    };
+    let screw_clamp_n = (cots.coupler_screw.nominal_d_mm / 3.0).powi(2) * 3200.0 * preload_scale;
+    // Note: 2x DIN 6325 shear pins also carry positive mechanical drive when coupler bolts are present;
+    // coupler_slip_sf measures friction-only clamp margin so bolt preload remains conservative.
+    let coupler_torque_cap = 4.0 * screw_clamp_n * mu_coupler * coupler_bolt_circle_m;
     let coupler_slip_sf = (coupler_torque_cap / peak_motor_t).min(99.0);
 
     if bearing_l10h_hours < 400.0 && mfg.engineering_mode == EngineeringMode::CotsSnapped {
@@ -915,10 +1218,25 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     if pin_shear_sf < 1.25 {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Warning,
-            title: "Low carrier/output dowel shear margin".to_string(),
+            title: "Low carrier/output dowel shear/bearing margin".to_string(),
             detail: format!(
-                "DIN 6325 Ø{:.1} mm pin shear SF={:.2} at {:.1} Nm peak torque (recommend >= 1.5x).",
-                cots.planet_or_output_pin.diameter_mm, pin_shear_sf, peak_out_torque
+                "DIN 6325 Ø{:.1} mm pin SF={:.2} (shear {:.1}, bend {:.1}, bore {:.1}) at {:.1} Nm peak torque (recommend >= 1.5x).",
+                cots.planet_or_output_pin.diameter_mm,
+                pin_shear_sf,
+                pin_shear_only_sf,
+                pin_bend_sf,
+                carrier_brg_sf,
+                peak_out_torque
+            ),
+        });
+    }
+    if coupler_slip_sf < 1.0 && envelope.coupler_bolt_pcd_r.is_some() {
+        issues.push(ValidationIssue {
+            severity: IssueSeverity::Warning,
+            title: "Low rotor coupler friction clamp margin".to_string(),
+            detail: format!(
+                "4x {} coupler friction slip SF={:.2} for {:?} hub at {:.2} Nm peak motor torque (relies on shear dowels).",
+                cots.coupler_screw.label, coupler_slip_sf, design.gear_material, peak_motor_t
             ),
         });
     }
@@ -929,6 +1247,7 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     ValidationReport {
         issues,
         dims,
+        envelope,
         mass,
         cots,
         emag,
@@ -973,8 +1292,7 @@ fn estimate_mass_breakdown(
         _ring_bolts,
     ) = match &design.gearbox {
         GearboxSpec::Planetary(g) => {
-            let sun_vol =
-                annulus_volume_cm3(dims.sun_pitch_dia_mm, g.sun_bore_mm, g.face_width_mm);
+            let sun_vol = annulus_volume_cm3(dims.sun_pitch_dia_mm, g.sun_bore_mm, g.face_width_mm);
             let sun_g = sun_vol * gear_rho;
             let single_planet_vol =
                 annulus_volume_cm3(dims.planet_pitch_dia_mm, g.planet_bore_mm, g.face_width_mm);
@@ -985,11 +1303,8 @@ fn estimate_mass_breakdown(
             } else {
                 housing_rho
             };
-            let insert_vol = annulus_volume_cm3(
-                dims.housing_od_mm,
-                dims.ring_pitch_dia_mm,
-                g.face_width_mm,
-            );
+            let insert_vol =
+                annulus_volume_cm3(dims.housing_od_mm, dims.ring_pitch_dia_mm, g.face_width_mm);
             let barrel_vol = annulus_volume_cm3(
                 dims.housing_od_mm,
                 dims.housing_id_mm,
@@ -1025,12 +1340,28 @@ fn estimate_mass_breakdown(
             let r_sun_m = dims.sun_pitch_dia_mm * 0.5e-3;
             let j_sun = 0.5 * (sun_g * 1e-3) * r_sun_m * r_sun_m;
             let r_car_m = (dims.carrier_orbit_radius_mm * 1e-3).max(0.01);
-            let j_out = 0.5 * ((car_g + planets_g) * 1e-3) * r_car_m * r_car_m;
-            (sun_g, planets_g, barrel_g, insert_g, car_g, p_brg, j_sun, j_out, h.mounting_bolt_count)
+            let r_planet_m = (dims.planet_pitch_dia_mm * 0.5e-3).max(0.002);
+            let spin_ratio = 1.0 - (g.ring_teeth as f32 / g.planet_teeth.max(1) as f32);
+            // Output-referred inertia = carrier disk + planet orbital translation + planet own spin
+            let j_carrier = 0.5 * (car_g * 1e-3) * r_car_m * r_car_m;
+            let j_planets_orbit = (planets_g * 1e-3) * r_car_m * r_car_m;
+            let j_planets_spin =
+                0.5 * (planets_g * 1e-3) * r_planet_m * r_planet_m * spin_ratio * spin_ratio;
+            let j_out = j_carrier + j_planets_orbit + j_planets_spin;
+            (
+                sun_g,
+                planets_g,
+                barrel_g,
+                insert_g,
+                car_g,
+                p_brg,
+                j_sun,
+                j_out,
+                h.mounting_bolt_count,
+            )
         }
         GearboxSpec::Cycloidal(c) => {
-            let cam_vol =
-                annulus_volume_cm3(c.cam_bearing_od_mm, c.input_bore_mm, gear_face_total);
+            let cam_vol = annulus_volume_cm3(c.cam_bearing_od_mm, c.input_bore_mm, gear_face_total);
             let cam_g = cam_vol * gear_rho;
 
             let disc_vol = annulus_volume_cm3(
@@ -1040,9 +1371,8 @@ fn estimate_mass_breakdown(
             ) * 0.78;
             let discs_g = disc_vol * gear_rho * c.disc_count.clamp(1, 2) as f32;
 
-            let pin_ring_vol =
-                annulus_volume_cm3(c.roller_radius_mm * 2.0, 0.0, gear_face_total)
-                    * c.pin_count as f32;
+            let pin_ring_vol = annulus_volume_cm3(c.roller_radius_mm * 2.0, 0.0, gear_face_total)
+                * c.pin_count as f32;
             let insert_shell_vol = annulus_volume_cm3(
                 dims.housing_od_mm,
                 dims.housing_id_mm,
@@ -1091,7 +1421,17 @@ fn estimate_mass_breakdown(
             let e_m = c.eccentricity_mm * 1e-3;
             let j_cam = 0.5 * (cam_g * 1e-3) * r_cam_m * r_cam_m + (discs_g * 1e-3) * e_m * e_m;
             let j_out = 0.5 * ((car_g + discs_g) * 1e-3) * r_disc_m * r_disc_m * 0.6;
-            (cam_g, discs_g, barrel_g, insert_g, car_g, cam_brg, j_cam, j_out, h.mounting_bolt_count)
+            (
+                cam_g,
+                discs_g,
+                barrel_g,
+                insert_g,
+                car_g,
+                cam_brg,
+                j_cam,
+                j_out,
+                h.mounting_bolt_count,
+            )
         }
     };
 
@@ -1112,7 +1452,10 @@ fn estimate_mass_breakdown(
 
         let bell_h = m.rotor_bell_height_mm();
         let bore_in = design.gearbox.input_bore_mm();
-        let bi_t = design.manufacturing.rotor_back_iron_thickness_mm.clamp(0.8, 3.8);
+        let bi_t = design
+            .manufacturing
+            .rotor_back_iron_thickness_mm
+            .clamp(0.8, 3.8);
         let flux_h = (m.stator_height_mm + 1.2).min(bell_h - 1.5).max(3.0);
         let bell_steel_vol = annulus_volume_cm3(
             dims.rotor_bell_od_mm,
@@ -1121,8 +1464,11 @@ fn estimate_mass_breakdown(
         );
         let bell_cap_vol = annulus_volume_cm3(dims.rotor_bell_od_mm, bore_in + 6.0, 2.2) * 0.65;
         let bell_mass = bell_steel_vol * 7.85 + bell_cap_vol * 2.81;
-        let magnet_vol =
-            annulus_volume_cm3(m.stator_od_mm + 5.6, m.stator_od_mm + 1.2, m.stator_height_mm);
+        let magnet_vol = annulus_volume_cm3(
+            m.stator_od_mm + 5.6,
+            m.stator_od_mm + 1.2,
+            m.stator_height_mm,
+        );
         (st_g, wi_g, bell_mass, magnet_vol * 7.5)
     };
 
@@ -1138,8 +1484,11 @@ fn estimate_mass_breakdown(
         std::f32::consts::PI * ((m.stator_od_mm * 0.46).powi(2) - 25.0).max(4.0) / 100.0;
     let driver_board_g = (pcb_area_cm2 * 0.16 * 1.85 + 14.0).max(12.0);
 
-    let rear_endbell_vol =
-        annulus_volume_cm3(dims.endbell_od_mm, m.stator_id_mm * 0.5, h.flange_thickness_mm) * 0.85;
+    let rear_endbell_vol = annulus_volume_cm3(
+        dims.endbell_od_mm,
+        m.stator_id_mm * 0.5,
+        h.flange_thickness_mm,
+    ) * 0.85;
     let rear_endbell_g = rear_endbell_vol * housing_rho;
 
     let total_mass_g = sun_gear_g
@@ -1158,10 +1507,9 @@ fn estimate_mass_breakdown(
 
     let r_bell_m = (dims.rotor_bell_od_mm * 0.5) * 1e-3;
     let r_in_m = (m.stator_od_mm * 0.5) * 1e-3;
-    let rotor_inertia_kg_m2 = 0.5
-        * ((rotor_bell_g + magnets_g) * 1e-3)
-        * (r_bell_m * r_bell_m + r_in_m * r_in_m)
-        + input_inertia_extra;
+    let rotor_inertia_kg_m2 =
+        0.5 * ((rotor_bell_g + magnets_g) * 1e-3) * (r_bell_m * r_bell_m + r_in_m * r_in_m)
+            + input_inertia_extra;
 
     let ratio = dims.gear_ratio;
     let reflected_inertia_kg_m2 = rotor_inertia_kg_m2 * ratio * ratio + output_elements_inertia;
@@ -1282,10 +1630,11 @@ mod tests {
         }
         let urep = validate_design(&undercut);
         assert!(urep.has_errors());
-        assert!(urep
-            .issues
-            .iter()
-            .any(|i| i.title.contains("roller") || i.title.contains("undercutting")));
+        assert!(
+            urep.issues
+                .iter()
+                .any(|i| i.title.contains("roller") || i.title.contains("undercutting"))
+        );
     }
 
     #[test]
@@ -1328,13 +1677,18 @@ mod tests {
         if let GearboxSpec::Planetary(ref mut g) = helical_edm.gearbox {
             g.helix_angle_deg = 12.0;
         }
-        helical_edm.manufacturing.part_processes_mut().planet_or_disc = PartFabMethod::WireEdm;
+        helical_edm
+            .manufacturing
+            .part_processes_mut()
+            .planet_or_disc = PartFabMethod::WireEdm;
         assert!(validate_design(&helical_edm).has_errors());
 
         // Deep CNC housing barrel under StampedOrLaserSheet -> Error
         let mut stamped_barrel = d;
-        stamped_barrel.manufacturing.part_processes_mut().ring_housing =
-            PartFabMethod::StampedOrLaserSheet;
+        stamped_barrel
+            .manufacturing
+            .part_processes_mut()
+            .ring_housing = PartFabMethod::StampedOrLaserSheet;
         assert!(validate_design(&stamped_barrel).has_errors());
     }
 }

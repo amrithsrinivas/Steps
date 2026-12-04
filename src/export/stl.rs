@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 use stl_io::{Normal, Triangle, Vertex};
 
-use crate::design::ActuatorDesign;
-use crate::geometry::{GeneratedAssembly, GeneratedPart, PartRole, TriMesh};
+use crate::design::{ActuatorDesign, PartFabMethod};
+use crate::geometry::{
+    GeneratedAssembly, GeneratedPart, PartCadSpec, PartRole, TriMesh, part_fab_method_for_role,
+};
 use crate::sim::{OrbitingElementPose, solve_assembly_kinematics};
 
 fn to_stl_triangles(mesh: &TriMesh) -> Vec<Triangle> {
@@ -69,9 +71,15 @@ fn build_combined_mesh(design: &ActuatorDesign, asm: &GeneratedAssembly) -> TriM
             }
         } else if part.role == PartRole::Bearings {
             combined.append_translated(&part.mesh, [0.0, 0.0, 0.0]);
-            for (sub, p) in part.submeshes.iter().zip(pose.orbiting_elements.iter()) {
-                let xf = transform_mesh_xy_spin(&sub.mesh, p);
-                combined.append_translated(&xf, [0.0, 0.0, 0.0]);
+            for sub in &part.submeshes {
+                if let Some(orb_idx) = sub.orbit_index
+                    && let Some(p) = pose.orbiting_elements.get(orb_idx as usize)
+                {
+                    let xf = transform_mesh_xy_spin(&sub.mesh, p);
+                    combined.append_translated(&xf, [0.0, 0.0, 0.0]);
+                } else {
+                    combined.append_translated(&sub.mesh, [0.0, 0.0, 0.0]);
+                }
             }
         } else {
             combined.append_translated(&part.mesh, [0.0, 0.0, 0.0]);
@@ -96,64 +104,59 @@ fn translate_to_build_plate(mesh: &mut TriMesh) {
     }
 }
 
-fn export_mesh_for_part(design: &ActuatorDesign, part: &GeneratedPart, compensated: bool) -> TriMesh {
-    let mut m = if compensated
-        && let Some(ref cad) = part.cad_spec
-        && !cad.is_empty()
+/// Returns true if `role` is manufactured via 3D printing (`PartFabMethod::Print3D`) and
+/// has non-zero XY contour or hole-expansion compensation configured.
+pub(crate) fn should_compensate_role(design: &ActuatorDesign, role: PartRole) -> bool {
+    let is_printed_part = part_fab_method_for_role(design, role) == Some(PartFabMethod::Print3D);
+    is_printed_part
         && (design.manufacturing.xy_contour_comp_mm.abs() > 1e-5
             || design.manufacturing.hole_expansion_comp_mm.abs() > 1e-5)
+}
+
+pub(crate) fn compensated_mesh_or_clone(
+    design: &ActuatorDesign,
+    role: PartRole,
+    cad_spec: Option<&PartCadSpec>,
+    fallback_mesh: &TriMesh,
+) -> TriMesh {
+    if should_compensate_role(design, role)
+        && let Some(cad) = cad_spec
+        && !cad.is_empty()
     {
         cad.build_compensated_mesh(
             design.manufacturing.xy_contour_comp_mm,
             design.manufacturing.hole_expansion_comp_mm,
         )
     } else {
-        part.mesh.clone()
-    };
+        fallback_mesh.clone()
+    }
+}
+
+fn export_mesh_for_part(design: &ActuatorDesign, part: &GeneratedPart) -> TriMesh {
+    let mut m = compensated_mesh_or_clone(design, part.role, part.cad_spec.as_ref(), &part.mesh);
     translate_to_build_plate(&mut m);
     m
 }
 
 /// Generate named `(filename, binary_stl_bytes)` entries for all printable parts + full assembly.
-/// Applies XY shrinkage / hole-expansion compensation when `design.manufacturing.fabrication_process.is_printed()`.
+/// Applies XY shrinkage / hole-expansion compensation **per-part** strictly when that part's
+/// effective fabrication route is `PartFabMethod::Print3D` (never compensating CNC/EDM metal parts).
 pub fn collect_stl_entries(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let apply_comp = design.manufacturing.fabrication_process.is_printed();
     let mut entries = Vec::new();
     for part in &asm.parts {
         if !part.printable_for_stl {
             continue;
         }
-        let mesh = export_mesh_for_part(design, part, apply_comp);
+        let mesh = export_mesh_for_part(design, part);
         let bytes = encode_stl_bytes(&mesh)?;
         entries.push((format!("{}.stl", part.role.file_stem()), bytes));
         if part.role == PartRole::PlanetGear {
             for (idx, sub) in part.submeshes.iter().enumerate() {
-                let mut sub_mesh = if apply_comp
-                    && (design.manufacturing.xy_contour_comp_mm.abs() > 1e-5
-                        || design.manufacturing.hole_expansion_comp_mm.abs() > 1e-5)
-                    && let crate::design::GearboxSpec::Cycloidal(ref c) = design.gearbox
-                {
-                    let rep = crate::design::validate_design(design);
-                    let disc_t = c.disc_thickness_mm.max(2.5);
-                    let z0 = disc_t + c.disc_spacing_mm();
-                    let disc_b = crate::geometry::cycloidal_disc_cad_part(
-                        c,
-                        &rep.cots,
-                        1.0,
-                        z0,
-                        z0 + disc_t,
-                        "CycloidalDisc_B",
-                    );
-                    disc_b.to_tri_mesh(
-                        design.manufacturing.xy_contour_comp_mm as f64,
-                        design.manufacturing.hole_expansion_comp_mm as f64,
-                    )
-                } else {
-                    sub.mesh.clone()
-                };
+                let mut sub_mesh =
+                    compensated_mesh_or_clone(design, part.role, sub.cad_spec.as_ref(), &sub.mesh);
                 translate_to_build_plate(&mut sub_mesh);
                 let s_bytes = encode_stl_bytes(&sub_mesh)?;
                 entries.push((format!("{}_{}.stl", part.role.file_stem(), idx + 2), s_bytes));
@@ -163,6 +166,38 @@ pub fn collect_stl_entries(
     let combined = build_combined_mesh(design, asm);
     entries.push(("full_assembly.stl".to_string(), encode_stl_bytes(&combined)?));
     Ok(entries)
+}
+
+/// Stream STL entries directly into a callback/writer one part at a time to bound peak RAM.
+pub(crate) fn stream_stl_entries<F>(
+    design: &ActuatorDesign,
+    asm: &GeneratedAssembly,
+    mut write_entry: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str, &[u8]) -> Result<(), String>,
+{
+    for part in &asm.parts {
+        if !part.printable_for_stl {
+            continue;
+        }
+        let mesh = export_mesh_for_part(design, part);
+        let bytes = encode_stl_bytes(&mesh)?;
+        write_entry(&format!("{}.stl", part.role.file_stem()), &bytes)?;
+        if part.role == PartRole::PlanetGear {
+            for (idx, sub) in part.submeshes.iter().enumerate() {
+                let mut sub_mesh =
+                    compensated_mesh_or_clone(design, part.role, sub.cad_spec.as_ref(), &sub.mesh);
+                translate_to_build_plate(&mut sub_mesh);
+                let s_bytes = encode_stl_bytes(&sub_mesh)?;
+                write_entry(&format!("{}_{}.stl", part.role.file_stem(), idx + 2), &s_bytes)?;
+            }
+        }
+    }
+    let combined = build_combined_mesh(design, asm);
+    let combined_bytes = encode_stl_bytes(&combined)?;
+    write_entry("full_assembly.stl", &combined_bytes)?;
+    Ok(())
 }
 
 /// Export a single part mesh as a binary STL file (millimeters, Z-up).

@@ -10,6 +10,8 @@ use crate::design::ActuatorDesign;
 use crate::geometry::{GeneratedAssembly, PartRole, TriMesh};
 use crate::sim::{OrbitingElementPose, solve_assembly_kinematics};
 
+use super::stl::compensated_mesh_or_clone;
+
 fn to_3mf_mesh(mesh: &TriMesh) -> Mesh {
     let vertex = mesh
         .positions
@@ -71,13 +73,15 @@ pub fn export_assembly_3mf_bytes(
             displaycolor: part.hex_color.clone(),
         });
 
+        let mesh_to_export =
+            compensated_mesh_or_clone(design, part.role, part.cad_spec.as_ref(), &part.mesh);
         objects.push(Object {
             id: obj_id,
             partnumber: Some(part.role.file_stem().to_string()),
             name: Some(part.name.clone()),
             pid: Some(1),
             pindex: Some(idx),
-            mesh: Some(to_3mf_mesh(&part.mesh)),
+            mesh: Some(to_3mf_mesh(&mesh_to_export)),
             components: None,
         });
 
@@ -109,32 +113,27 @@ pub fn export_assembly_3mf_bytes(
 
     let mut next_id = asm.parts.len() + 2;
     for part in &asm.parts {
-        for (s_idx, sub) in part.submeshes.iter().enumerate() {
+        for sub in &part.submeshes {
             let p_idx = base_entries.len();
             base_entries.push(Base {
                 name: format!("{} — {}", part.name, sub.label),
                 displaycolor: sub.hex_color.clone(),
             });
+            let sub_mesh =
+                compensated_mesh_or_clone(design, part.role, sub.cad_spec.as_ref(), &sub.mesh);
             objects.push(Object {
                 id: next_id,
                 partnumber: Some(format!("{}_{}", part.role.file_stem(), next_id)),
                 name: Some(format!("{} — {}", part.name, sub.label)),
                 pid: Some(1),
                 pindex: Some(p_idx),
-                mesh: Some(to_3mf_mesh(&sub.mesh)),
+                mesh: Some(to_3mf_mesh(&sub_mesh)),
                 components: None,
             });
-            let transform = if part.role == PartRole::PlanetGear {
-                pose.orbiting_elements
-                    .get(s_idx + 1)
-                    .map(pose_to_3mf_matrix)
-            } else if part.role == PartRole::Bearings {
-                pose.orbiting_elements
-                    .get(s_idx)
-                    .map(pose_to_3mf_matrix)
-            } else {
-                None
-            };
+            let transform = sub
+                .orbit_index
+                .and_then(|idx| pose.orbiting_elements.get(idx as usize))
+                .map(pose_to_3mf_matrix);
             items.push(Item {
                 objectid: next_id,
                 transform,

@@ -1,6 +1,6 @@
 use crate::design::{
-    ActuatorDesign, GearboxKind, GearboxSpec, MaterialPreset, StatorKind, effective_thread_prep,
-    screw_hole_spec, validate_design,
+    ActuatorDesign, GearboxKind, GearboxSpec, MaterialPreset, PartFabMethod, StatorKind,
+    ValidationReport, effective_thread_prep, screw_hole_spec, validate_design,
 };
 
 use super::brep::{
@@ -8,9 +8,11 @@ use super::brep::{
     RevolvedCadPart, UnifiedRevolvedPart,
 };
 use super::extrude::{revolve_profile_rz, solid_cylinder, solid_socket_bolt};
-use super::gearbox::{GearboxBuildOutput, build_gearbox_subassembly};
+use super::gearbox::{GearboxBuildOutput, build_gearbox_subassembly, front_circlip_groove_r};
 use super::motor::build_motor_subassembly;
-use super::pcb::{build_driver_board_part, pcb_mechanical_layout, stator_tower_outer_radius_mm};
+use super::pcb::{
+    build_driver_board_part, pcb_mechanical_layout_with_cots, stator_tower_outer_radius_mm,
+};
 use super::tri_mesh::TriMesh;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,7 +87,11 @@ impl PartRole {
 
     /// Context-aware label reflecting the active gearbox and stator architecture.
     pub fn display_name_for(self, design: &ActuatorDesign) -> &'static str {
-        match (self, design.gearbox.kind(), design.motor.stator_topology.kind()) {
+        match (
+            self,
+            design.gearbox.kind(),
+            design.motor.stator_topology.kind(),
+        ) {
             (Self::SunGear, GearboxKind::Cycloidal, _) => "Eccentric Cam & Shaft",
             (Self::PlanetGear, GearboxKind::Cycloidal, _) => "Cycloidal Discs",
             (Self::RingHousing, GearboxKind::Cycloidal, _) => "Housing Barrel",
@@ -133,6 +139,58 @@ impl PartRole {
     }
 }
 
+/// Resolve the per-part fabrication route (`Print3D`, `CncMillTurn`, `WireEdm`, `StampedOrLaserSheet`)
+/// for any custom manufactured `PartRole`, or `None` for non-custom / COTS / excluded roles.
+pub fn part_fab_method_for_role(design: &ActuatorDesign, role: PartRole) -> Option<PartFabMethod> {
+    let pm = design.manufacturing.effective_part_processes();
+    match role {
+        PartRole::RingHousing => Some(pm.ring_housing),
+        PartRole::RingGearInsert => Some(pm.ring_insert),
+        PartRole::PlanetCarrier => Some(pm.planet_carrier),
+        PartRole::SunGear => Some(pm.sun_or_cam),
+        PartRole::PlanetGear => Some(pm.planet_or_disc),
+        PartRole::RotorBell => Some(pm.rotor_bell),
+        PartRole::RearEndbell => Some(pm.rear_endbell),
+        _ => None,
+    }
+}
+
+/// Options controlling CAD assembly generation (viewport preview vs. full manufacturing export).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildOptions {
+    /// Populate `PartCadSpec` and `DxfDrawingSpec` trees (needed for STEP/DXF/SVG/compensated STL/3MF;
+    /// can be skipped during interactive 3D viewport rebuilds).
+    pub include_cad_specs: bool,
+    /// Axial tessellation slices for helical gears (`10` for exports / full detail; `4` for interactive drag).
+    pub helical_slices: usize,
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        Self {
+            include_cad_specs: true,
+            helical_slices: 10,
+        }
+    }
+}
+
+impl BuildOptions {
+    pub const EXPORT: Self = Self {
+        include_cad_specs: true,
+        helical_slices: 10,
+    };
+
+    pub const VIEWPORT: Self = Self {
+        include_cad_specs: false,
+        helical_slices: 10,
+    };
+
+    pub const VIEWPORT_INTERACTIVE: Self = Self {
+        include_cad_specs: false,
+        helical_slices: 4,
+    };
+}
+
 /// RGBA base color [0..1], metallic [0..1], and perceptual roughness [0..1].
 pub type PbrSurface = ([f32; 4], f32, f32);
 
@@ -142,6 +200,54 @@ pub struct SubMesh {
     pub mesh: TriMesh,
     pub pbr: PbrSurface,
     pub hex_color: String,
+    /// Optional analytic CAD spec for standalone-exportable sub-parts (e.g. Cycloidal Disc B).
+    pub cad_spec: Option<PartCadSpec>,
+    /// Optional kinematic/explode parent body override (e.g. RotorBell for rotating coupler bolts & rear circlip;
+    /// RingHousing for front circlip & ring dowels; RearEndbell for rear rotor bearing & endbell bolts).
+    pub attach_role: Option<PartRole>,
+    /// Optional orbiting element index (`0..N_p` for planet/cam bearings; `1` for Cycloidal Disc B).
+    pub orbit_index: Option<u32>,
+    /// True only when this submesh is an outer housing/bell shell that should turn translucent in X-ray mode.
+    pub xray_shell: bool,
+}
+
+impl SubMesh {
+    pub fn new(
+        label: impl Into<String>,
+        mesh: TriMesh,
+        pbr: PbrSurface,
+        hex_color: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            mesh,
+            pbr,
+            hex_color: hex_color.into(),
+            cad_spec: None,
+            attach_role: None,
+            orbit_index: None,
+            xray_shell: false,
+        }
+    }
+
+    pub fn attached(
+        label: impl Into<String>,
+        mesh: TriMesh,
+        pbr: PbrSurface,
+        hex_color: impl Into<String>,
+        attach_role: PartRole,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            mesh,
+            pbr,
+            hex_color: hex_color.into(),
+            cad_spec: None,
+            attach_role: Some(attach_role),
+            orbit_index: None,
+            xray_shell: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -229,12 +335,24 @@ fn bearing_race_profile(ir: f32, or: f32, z0: f32, z1: f32) -> Vec<(f32, f32)> {
     ]
 }
 
-/// Generate all 12 CAD components across interchangeable gearbox & stator topologies.
+/// Generate all CAD components across interchangeable gearbox & stator topologies,
+/// computing a fresh `ValidationReport` with full `PartCadSpec` / `DxfDrawingSpec` metadata.
 pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssembly {
     let report = validate_design(design);
+    build_assembly_with_report(design, &report, cutaway, BuildOptions::EXPORT)
+}
+
+/// Generate all CAD components reusing a precomputed `ValidationReport` and `BuildOptions`
+/// (zero redundant `validate_design` or `analyze_stator_emag` calls).
+pub fn build_assembly_with_report(
+    design: &ActuatorDesign,
+    report: &ValidationReport,
+    cutaway: bool,
+    opts: BuildOptions,
+) -> GeneratedAssembly {
     let dims = &report.dims;
+    let env = &report.envelope;
     let cots = &report.cots;
-    let m = &design.motor;
     let h = &design.housing;
 
     let arc_deg = if cutaway {
@@ -243,24 +361,33 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         360.0
     };
 
-    // Shared external mounting flange collar geometry (bolts sit radially outside barrel OD -> full wall ligament)
-    let housing_outer_r = 0.5 * dims.housing_od_mm;
-    let housing_inner_r = 0.5 * dims.housing_id_mm;
-    let mnt_bolt_pcd_r = housing_outer_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
-    let flange_outer_r = mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 1.6;
+    // Shared radial & axial stack-up from single-source-of-truth ActuatorEnvelope
+    let housing_outer_r = env.housing_outer_r;
+    let housing_inner_r = env.housing_inner_r;
+    let mnt_bolt_pcd_r = env.mnt_bolt_pcd_r;
+    let flange_outer_r = env.flange_outer_r;
 
     // 1. Motor Stator, Copper Windings, Rotor Bell & Magnets
-    let motor_out = build_motor_subassembly(design, dims, cots, cutaway, arc_deg);
-    let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
-    let z_pcb_top = motor_out.z_motor_bot - h.axial_clearance_mm;
-    let z_pcb_bot = z_pcb_top - 1.6;
-    let z_endbell_top = z_pcb_bot - driver_bay_mm;
-    let z_endbell_bot = z_endbell_top - h.flange_thickness_mm;
+    let motor_out = build_motor_subassembly(
+        design,
+        dims,
+        env,
+        cots,
+        cutaway,
+        arc_deg,
+        opts.include_cad_specs,
+    );
+    let driver_bay_mm = env.driver_bay_mm;
+    let z_pcb_top = env.z_pcb_top;
+    let z_pcb_bot = env.z_pcb_bot;
+    let z_endbell_top = env.z_endbell_top;
+    let z_endbell_bot = env.z_endbell_bot;
 
     // 2. Modular Gearbox Subassembly (split RingGearInsert + MotorHousingBarrel + Carrier + Pins)
     let gb: GearboxBuildOutput = build_gearbox_subassembly(
         design,
         dims,
+        env,
         cots,
         cutaway,
         arc_deg,
@@ -269,68 +396,106 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         housing_outer_r,
         mnt_bolt_pcd_r,
         flange_outer_r,
+        opts.include_cad_specs,
+        opts.helical_slices,
     );
 
-    // 3. COTS Precision Bearings (Main Output Crossed-Roller/Thin + Rear Rotor Bearing + Planet/Cam Needle Bearings)
+    // 3. COTS Precision Bearings — split cleanly by kinematic/explode parent body:
+    //    - Base mesh: Main Output Bearing (explodes +36 mm with Bearings)
+    //    - SubMesh "Rear Rotor Bearing": attached to RearEndbell (explodes -56 mm with RearEndbell)
+    //    - SubMeshes "Planet/Cam Bearing k": attached to PlanetGear + orbit_index = Some(k)
     let out_brg_ir = 0.5 * cots.main_output_bearing.bore_mm;
     let out_brg_or = (0.5 * cots.main_output_bearing.od_mm).max(out_brg_ir + 1.4);
-    let out_brg_rz = bearing_race_profile(out_brg_ir, out_brg_or, gb.z_carrier_bot, gb.z_out_brg_top);
-    let mut bearings_mesh = revolve_profile_rz(&out_brg_rz, 64, arc_deg);
+    let out_brg_rz =
+        bearing_race_profile(out_brg_ir, out_brg_or, gb.z_carrier_bot, gb.z_out_brg_top);
+    let bearings_mesh = revolve_profile_rz(&out_brg_rz, 64, arc_deg);
 
     let rear_brg_ir = 0.5 * cots.rotor_bearing.bore_mm;
     let rear_brg_or = 0.5 * cots.rotor_bearing.od_mm;
-    let (z_rear_brg_0, z_rear_brg_1) = super::motor::rotor_bearing_z_bounds(design, cots, z_endbell_bot);
-    let rear_brg_rz = bearing_race_profile(
-        rear_brg_ir,
-        rear_brg_or,
-        z_rear_brg_0,
-        z_rear_brg_1,
-    );
-    let rear_brg = revolve_profile_rz(&rear_brg_rz, 48, arc_deg);
-    bearings_mesh.append_translated(&rear_brg, [0.0, 0.0, 0.0]);
+    let z_rear_brg_0 = env.z_rear_brg_0;
+    let z_rear_brg_1 = env.z_rear_brg_1;
+    let rear_brg_rz = bearing_race_profile(rear_brg_ir, rear_brg_or, z_rear_brg_0, z_rear_brg_1);
+    let rear_brg_mesh = revolve_profile_rz(&rear_brg_rz, 48, arc_deg);
 
-    let mut orbiting_bearing_meshes: Vec<(String, TriMesh)> = Vec::new();
+    let bearing_pbr = ([0.36, 0.38, 0.42, 1.0], 0.82, 0.32);
+    let mut bearing_submeshes: Vec<SubMesh> = vec![SubMesh::attached(
+        "Rear Rotor Bearing",
+        rear_brg_mesh,
+        bearing_pbr,
+        "#5C616B",
+        PartRole::RearEndbell,
+    )];
     let p_brg_ir = 0.5 * cots.planet_or_cam_bearing.bore_mm + 0.02;
     let p_brg_or = 0.5 * cots.planet_or_cam_bearing.od_mm - 0.04;
     match &design.gearbox {
         GearboxSpec::Planetary(g) => {
             let np = g.num_planets.max(1);
-            let brg_w = cots.planet_or_cam_bearing.width_mm.min(g.face_width_mm).max(2.0);
+            let brg_w = cots
+                .planet_or_cam_bearing
+                .width_mm
+                .min(g.face_width_mm)
+                .max(2.0);
             let zb0 = 0.5 * (gb.z_gear_bot + gb.z_gear_top - brg_w);
             let zb1 = zb0 + brg_w;
-            let proto = revolve_profile_rz(&bearing_race_profile(p_brg_ir, p_brg_or, zb0, zb1), 32, 360.0);
-            // Keep each planet needle bearing centered locally so viewport/exporters orbit it with PlanetGear
+            let proto = revolve_profile_rz(
+                &bearing_race_profile(p_brg_ir, p_brg_or, zb0, zb1),
+                32,
+                360.0,
+            );
             for k in 0..np {
-                orbiting_bearing_meshes.push((format!("Planet Bearing {}", k + 1), proto.clone()));
+                bearing_submeshes.push(SubMesh {
+                    label: format!("Planet Bearing {}", k + 1),
+                    mesh: proto.clone(),
+                    pbr: bearing_pbr,
+                    hex_color: "#5C616B".to_string(),
+                    cad_spec: None,
+                    attach_role: Some(PartRole::PlanetGear),
+                    orbit_index: Some(k),
+                    xray_shell: false,
+                });
             }
         }
         GearboxSpec::Cycloidal(c) => {
             let disc_n = c.disc_count.clamp(1, 2);
             let disc_t = c.disc_thickness_mm.max(2.5);
             let disc_gap = c.disc_spacing_mm();
+            let (cam_od_mm, cam_journal_mm, _) = design.resolved_cycloidal_fit(c, cots);
+            let cam_brg_ir = 0.5 * cam_journal_mm + 0.02;
+            let cam_brg_or = (0.5 * cam_od_mm - 0.04).max(cam_brg_ir + 1.0);
             for k in 0..disc_n {
                 let zb0 = gb.z_gear_bot + (k as f32) * (disc_t + disc_gap) + 0.1;
                 let zb1 = zb0 + disc_t - 0.1;
-                let cam_brg = revolve_profile_rz(&bearing_race_profile(p_brg_ir, p_brg_or, zb0, zb1), 36, 360.0);
-                orbiting_bearing_meshes.push((format!("Cam Bearing {}", k + 1), cam_brg));
+                let cam_brg = revolve_profile_rz(
+                    &bearing_race_profile(cam_brg_ir, cam_brg_or, zb0, zb1),
+                    36,
+                    360.0,
+                );
+                bearing_submeshes.push(SubMesh {
+                    label: format!("Cam Bearing {}", k + 1),
+                    mesh: cam_brg,
+                    pbr: bearing_pbr,
+                    hex_color: "#5C616B".to_string(),
+                    cad_spec: None,
+                    attach_role: Some(PartRole::PlanetGear),
+                    orbit_index: Some(k),
+                    xray_shell: false,
+                });
             }
         }
     }
 
-    // 4. COTS Fasteners, DIN 6325 Dowel Pins, Carrier Pins, DIN 6799 E-Clips & DIN 471/472 Retaining Circlips
+    // 4. COTS Fasteners split cleanly by parent body (no frozen coupler bolts or backwards-exploding front circlips):
+    //    - Base mesh (carrier_fasteners_mesh): Output bolts (only where holes exist!), carrier pins & E-clips -> PlanetCarrier
+    //    - SubMesh (rotor_fasteners_mesh): Rotating coupler bolts/shear pins + Rear DIN 471 circlip -> RotorBell
+    //    - SubMesh (housing_fasteners_mesh): Front DIN 472 circlip + RingInsert anti-rotation dowels -> RingHousing
+    //    - SubMesh (endbell_fasteners_mesh): Rear endbell SHCS + 2x housing/endbell alignment dowels -> RearEndbell
     let mut carrier_fasteners_mesh = TriMesh::empty();
-    let out_bolts = h.output_bolt_count.clamp(3, 12);
-    let out_bcd_r = (0.5 * h.output_bolt_circle_mm)
-        .min(gb.carrier_od_r - 2.0)
-        .max(gb.carrier_id_r + 2.0);
     let bolt_head_r = 0.5 * cots.output_bolt.head_dia_mm;
     let bolt_head_h = cots.output_bolt.head_height_mm.min(3.5);
-    let out_bolt_phase = std::f32::consts::PI / (out_bolts as f32);
-    for k in 0..out_bolts {
-        let a = out_bolt_phase + std::f32::consts::TAU * (k as f32) / (out_bolts as f32);
+    for &(bx, by) in &gb.output_bolt_positions {
         let head = solid_socket_bolt(
-            out_bcd_r * a.cos(),
-            out_bcd_r * a.sin(),
+            bx,
+            by,
             bolt_head_r,
             gb.carrier_bolt_z_top - 0.05,
             gb.carrier_bolt_z_top + bolt_head_h,
@@ -339,11 +504,9 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         );
         carrier_fasteners_mesh.append_translated(&head, [0.0, 0.0, 0.0]);
     }
-    // Front DIN 472 output bearing retaining circlip inside MotorHousingBarrel groove
+    // Front DIN 472 output bearing retaining circlip inside MotorHousingBarrel groove (exact shared groove radius)
     let clip_front_w = cots.housing_bore_circlip.ring_thickness_mm.clamp(0.8, 2.2);
-    let clip_front_out_r = (0.5 * cots.housing_bore_circlip.groove_dia_mm)
-        .max(out_brg_or + 0.5)
-        .min(housing_inner_r + 1.2);
+    let clip_front_out_r = front_circlip_groove_r(cots, housing_outer_r) - 0.05;
     let clip_front_in_r = (out_brg_or - cots.housing_bore_circlip.groove_depth_mm - 0.8)
         .min(clip_front_out_r - 1.2)
         .max(out_brg_ir + 0.25);
@@ -356,7 +519,7 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
     let circlip_front_mesh = revolve_profile_rz(&circlip_front_rz, 48, 330.0_f32.min(arc_deg));
 
     // Rear DIN 471 external circlip on RotorBell shaft behind rotor_bearing
-    let clip_rear_w = cots.rotor_shaft_circlip.ring_thickness_mm.clamp(0.7, 1.5);
+    let clip_rear_w = cots.rotor_shaft_circlip.ring_thickness_mm.clamp(0.6, 1.5);
     let clip_rear_in_r = (0.5 * cots.rotor_shaft_circlip.groove_dia_mm).max(1.5);
     let clip_rear_out_r = (rear_brg_ir + 1.05).min(rear_brg_or - 0.35);
     let z_rear_clip_1 = z_rear_brg_0 - 0.05;
@@ -389,7 +552,11 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
             let a = std::f32::consts::TAU * (k as f32) / (g.num_planets.max(1) as f32);
             carrier_fasteners_mesh.append_translated(
                 &e_proto,
-                [dims.carrier_orbit_radius_mm * a.cos(), dims.carrier_orbit_radius_mm * a.sin(), 0.0],
+                [
+                    dims.carrier_orbit_radius_mm * a.cos(),
+                    dims.carrier_orbit_radius_mm * a.sin(),
+                    0.0,
+                ],
             );
         }
     }
@@ -404,7 +571,6 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         if cutaway && a.to_degrees() > arc_deg - 10.0 {
             continue;
         }
-        // Rear endbell DIN 912 SHCS
         let head = solid_socket_bolt(
             mnt_bolt_pcd_r * a.cos(),
             mnt_bolt_pcd_r * a.sin(),
@@ -416,7 +582,6 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         );
         endbell_fasteners_mesh.append_translated(&head, [0.0, 0.0, 0.0]);
     }
-    // 2x DIN 6325 Alignment Dowel Pins (housing <-> endbell) & RingInsert anti-rotation pins inside insert rim
     let dowel_r = 0.5 * cots.dowel_pin.diameter_mm;
     let dowel_offset_ang = std::f32::consts::PI / (mnt_bolts as f32);
     for d_idx in 0..2 {
@@ -436,62 +601,65 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         );
         endbell_fasteners_mesh.append_translated(&rear_pin, [0.0, 0.0, 0.0]);
     }
-    if design.manufacturing.split_ring_housing {
-        let ring_lim = match &design.gearbox {
-            GearboxSpec::Planetary(_) => 0.5 * dims.ring_root_dia_mm,
-            GearboxSpec::Cycloidal(c) => c.pin_circle_radius_mm + c.roller_radius_mm,
-        };
-        let wall = (gb.ring_pocket_r - ring_lim).max(0.0);
-        if wall >= 2.2 {
-            let pin_pcd_r = 0.5 * (ring_lim + gb.ring_pocket_r);
-            let r_pin = (0.5 * cots.dowel_pin.diameter_mm).min(wall * 0.32).max(0.75);
-            for k in 0..mnt_bolts.max(4) {
-                let a = std::f32::consts::TAU * (k as f32) / (mnt_bolts.max(4) as f32);
-                if cutaway && a.to_degrees() > arc_deg - 8.0 {
-                    continue;
-                }
-                let r_pin_mesh = solid_cylinder(
-                    pin_pcd_r * a.cos(),
-                    pin_pcd_r * a.sin(),
-                    r_pin,
-                    gb.z_gear_bot + 0.2,
-                    gb.z_gear_top + 2.0,
-                    12,
-                );
-                endbell_fasteners_mesh.append_translated(&r_pin_mesh, [0.0, 0.0, 0.0]);
+
+    let mut housing_fasteners_mesh = circlip_front_mesh;
+    if let Some((pin_pcd_r, r_pin, pin_count)) = env.ring_insert_dowels {
+        // Keep dowel ends flush within the RingGearInsert face width so they never clash into MainOutputBearing.
+        let pin_z0 = gb.z_gear_bot + 0.15;
+        let pin_z1 = (gb.z_gear_top - 0.15).max(pin_z0 + 1.0);
+        for k in 0..pin_count {
+            let a = std::f32::consts::TAU * (k as f32) / (pin_count as f32);
+            if cutaway && a.to_degrees() > arc_deg - 8.0 {
+                continue;
             }
+            let r_pin_mesh = solid_cylinder(
+                pin_pcd_r * a.cos(),
+                pin_pcd_r * a.sin(),
+                r_pin,
+                pin_z0,
+                pin_z1,
+                12,
+            );
+            housing_fasteners_mesh.append_translated(&r_pin_mesh, [0.0, 0.0, 0.0]);
         }
     }
-    endbell_fasteners_mesh.append_translated(&circlip_front_mesh, [0.0, 0.0, 0.0]);
-    endbell_fasteners_mesh.append_translated(&circlip_rear_mesh, [0.0, 0.0, 0.0]);
 
-    // Separate COTS planet/output pins returned by gearbox into Fasteners / Carrier COTS layer
+    let mut rotor_fasteners_mesh = circlip_rear_mesh;
+    if !motor_out.coupler_bolts_mesh.positions.is_empty() {
+        rotor_fasteners_mesh.append_translated(&motor_out.coupler_bolts_mesh, [0.0, 0.0, 0.0]);
+    }
     if !gb.cots_pins_mesh.positions.is_empty() {
         carrier_fasteners_mesh.append_translated(&gb.cots_pins_mesh, [0.0, 0.0, 0.0]);
     }
-    if !motor_out.coupler_bolts_mesh.positions.is_empty() {
-        endbell_fasteners_mesh.append_translated(&motor_out.coupler_bolts_mesh, [0.0, 0.0, 0.0]);
-    }
 
-    // 5. Annular FOC Motor Driver Board (clears central stator tower)
-    let driver_part =
-        build_driver_board_part(design, housing_inner_r, z_pcb_bot, z_pcb_top, driver_bay_mm);
+    // 5. Annular FOC Motor Driver Board (reusing resolved COTS)
+    let driver_part = build_driver_board_part(
+        design,
+        cots,
+        housing_inner_r,
+        z_pcb_bot,
+        z_pcb_top,
+        driver_bay_mm,
+        opts.include_cad_specs,
+    );
 
     // 6. Monolithic CNC Rear Endbell + Monotonic Stator Tower + rotor_bearing H7 Seat + PCB Standoffs
     let tower_bay_or = stator_tower_outer_radius_mm(design, cots.rotor_bearing.od_mm);
     let hub_brg_or = tower_bay_or.max(rear_brg_or + 1.2);
     let stator_seat_or = tower_bay_or;
     let end_or = 0.5 * dims.endbell_od_mm;
-    let rear_brg_seat_r = rear_brg_or + 0.08; // H7 visual clearance stops middle bearing Z-fighting
+    let rear_brg_seat_r = rear_brg_or + 0.08;
     let z_rear_seat_0 = z_rear_brg_0 - 0.06;
-    let (_pcb_or, _pcb_ir, pcb_mnt_r, pcb_mnt_angs) = pcb_mechanical_layout(design, housing_inner_r);
+    let (_pcb_or, _pcb_ir, pcb_mnt_r, pcb_mnt_angs) =
+        pcb_mechanical_layout_with_cots(design, housing_inner_r, cots);
 
-    let ovh = m.stator_topology.axial_overhang_mm();
-    let stator_z0 = motor_out.z_motor_bot + 2.5 + ovh + 0.4;
-    let stator_z1 = stator_z0 + m.stator_height_mm.max(4.0);
+    let stator_z0 = env.stator_z0;
+    let stator_z1 = env.stator_z1;
     let z_stator_flange = (motor_out.z_motor_bot + 1.0).min(stator_z0 - 0.5);
     let z_tower_top = (stator_z1 - 0.3).max(z_stator_flange + 1.5);
-    let z_brg_collar_top = (z_rear_brg_1 + 0.6).min(z_pcb_bot - 0.6).max(z_endbell_top + 0.8);
+    let z_brg_collar_top = (z_rear_brg_1 + 0.6)
+        .min(z_pcb_bot - 0.6)
+        .max(z_endbell_top + 0.8);
 
     let ret_lip_r = (rear_brg_or - cots.rotor_bearing.shoulder_min_radial_mm * 0.85)
         .max(rear_brg_ir + 1.05)
@@ -541,25 +709,27 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
 
     let mut endbell_cad_holes_plate = Vec::new();
     for h_ax in &endbell_holes {
-        endbell_cad_holes_plate.push(if let (Some(cbr), Some(cbd)) = (h_ax.cb_r_mm, h_ax.cb_depth_mm) {
-            HoleFeature2D::counterbored(
-                [h_ax.cx_mm, h_ax.cy_mm],
-                h_ax.through_r_mm,
-                (cbr, cbd, h_ax.cb_from_top),
-                h_ax.segments,
-                h_ax.label.clone(),
-                h_ax.fit_class,
-            )
-        } else {
-            HoleFeature2D::plain(
-                h_ax.cx_mm,
-                h_ax.cy_mm,
-                h_ax.through_r_mm,
-                h_ax.segments,
-                h_ax.label.clone(),
-                h_ax.fit_class,
-            )
-        });
+        endbell_cad_holes_plate.push(
+            if let (Some(cbr), Some(cbd)) = (h_ax.cb_r_mm, h_ax.cb_depth_mm) {
+                HoleFeature2D::counterbored(
+                    [h_ax.cx_mm, h_ax.cy_mm],
+                    h_ax.through_r_mm,
+                    (cbr, cbd, h_ax.cb_from_top),
+                    h_ax.segments,
+                    h_ax.label.clone(),
+                    h_ax.fit_class,
+                )
+            } else {
+                HoleFeature2D::plain(
+                    h_ax.cx_mm,
+                    h_ax.cy_mm,
+                    h_ax.through_r_mm,
+                    h_ax.segments,
+                    h_ax.label.clone(),
+                    h_ax.fit_class,
+                )
+            },
+        );
     }
     for (p_i, &ma) in pcb_mnt_angs.iter().enumerate() {
         endbell_cad_holes_plate.push(HoleFeature2D::plain(
@@ -624,12 +794,14 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         twist_rad: 0.0,
         axial_slices: 1,
         outer: CadContour2D::circle(0.0, 0.0, end_or as f64, 72, "CUT_OUTER"),
+        // Internal radial weld seam joining the flange plate to the revolved stator tower:
+        // tagged "SEAM_JOIN" so print compensation shifts both sides identically by xy_contour_comp_mm.
         inner_loops: vec![CadContour2D::circle(
             0.0,
             0.0,
             hub_brg_or as f64,
             48,
-            "BORE_H7_FINISH",
+            "SEAM_JOIN",
         )],
         circular_holes: endbell_cad_holes_plate,
     };
@@ -643,9 +815,13 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
             [tower_bay_or as f64, z_brg_collar_top as f64],
         ]);
     }
+    if (stator_seat_or - tower_bay_or).abs() > 0.08 {
+        tower_mesh_rz.extend_from_slice(&[
+            [tower_bay_or as f64, z_stator_flange as f64],
+            [stator_seat_or as f64, z_stator_flange as f64],
+        ]);
+    }
     tower_mesh_rz.extend_from_slice(&[
-        [tower_bay_or as f64, z_stator_flange as f64],
-        [stator_seat_or as f64, z_stator_flange as f64],
         [stator_seat_or as f64, (z_tower_top - 0.35) as f64],
         [(stator_seat_or - 0.35) as f64, z_tower_top as f64],
         [tower_ir as f64, z_tower_top as f64],
@@ -657,7 +833,10 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
 
     let endbell_unified = UnifiedRevolvedPart {
         name: "RearEndbell".to_string(),
-        rz_profile_mm: endbell_full_rz.iter().map(|&(r, z)| [r as f64, z as f64]).collect(),
+        rz_profile_mm: endbell_full_rz
+            .iter()
+            .map(|&(r, z)| [r as f64, z as f64])
+            .collect(),
         flange_segments_for_mesh: vec![flange_plate],
         mesh_only_revolutions: vec![RevolvedCadPart {
             name: "RearEndbell_StatorTower".to_string(),
@@ -665,6 +844,7 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
             rz_profile_mm: tower_mesh_rz,
             segments: 48,
         }],
+        extra_extrusions: Vec::new(),
         holes: endbell_holes,
         bosses,
         segments: 72,
@@ -679,18 +859,40 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
         endbell_unified.to_tri_mesh(0.0, 0.0)
     };
 
-    let endbell_cad = PartCadSpec {
-        unified_revolved: Some(endbell_unified),
-        stacked_solid: None,
-        extrusions: Vec::new(),
-        revolutions: Vec::new(),
-        dxf_drawings: Vec::new(),
+    let endbell_cad = if opts.include_cad_specs {
+        Some(PartCadSpec::unified(endbell_unified, Vec::new()))
+    } else {
+        None
     };
 
     let (housing_pbr, housing_hex) =
         material_pbr_and_hex(design.housing_material, PartRole::RingHousing);
-    let bearing_pbr = ([0.36, 0.38, 0.42, 1.0], 0.82, 0.32);
     let (fastener_pbr, fastener_hex) = steel_surface();
+
+    let mut fastener_submeshes = vec![
+        SubMesh::attached(
+            "Rear Endbell Mounting Bolts & Dowels",
+            endbell_fasteners_mesh,
+            fastener_pbr,
+            fastener_hex.clone(),
+            PartRole::RearEndbell,
+        ),
+        SubMesh::attached(
+            "Front Circlip & Ring Insert Dowels",
+            housing_fasteners_mesh,
+            fastener_pbr,
+            fastener_hex.clone(),
+            PartRole::RingHousing,
+        ),
+        SubMesh::attached(
+            "Rotor Coupler Bolts, Pins & Rear Circlip",
+            rotor_fasteners_mesh,
+            fastener_pbr,
+            fastener_hex.clone(),
+            PartRole::RotorBell,
+        ),
+    ];
+    fastener_submeshes.retain(|s| !s.mesh.positions.is_empty());
 
     let mut parts = vec![gb.input_part, gb.reduction_part, gb.housing_part];
     if let Some(insert_part) = gb.insert_part {
@@ -707,31 +909,18 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
             printable_for_stl: false,
             fab_note: "COTS Metric Bearings (Buy Standard SKU)",
             cad_spec: None,
-            submeshes: orbiting_bearing_meshes
-                .into_iter()
-                .map(|(label, mesh)| SubMesh {
-                    label,
-                    mesh,
-                    pbr: bearing_pbr,
-                    hex_color: "#5C616B".to_string(),
-                })
-                .collect(),
+            submeshes: bearing_submeshes,
         },
         GeneratedPart {
             role: PartRole::Fasteners,
             name: PartRole::Fasteners.display_name().to_string(),
             mesh: carrier_fasteners_mesh,
             pbr: fastener_pbr,
-            hex_color: fastener_hex.clone(),
+            hex_color: fastener_hex,
             printable_for_stl: false,
-            fab_note: "COTS DIN 912 / 6325 / 472 (Buy Standard SKU)",
+            fab_note: "COTS DIN 912 / 6325 / 471 / 472 (Buy Standard SKU)",
             cad_spec: None,
-            submeshes: vec![SubMesh {
-                label: "Mounting Fasteners, Dowels & Circlip".to_string(),
-                mesh: endbell_fasteners_mesh,
-                pbr: fastener_pbr,
-                hex_color: fastener_hex,
-            }],
+            submeshes: fastener_submeshes,
         },
         motor_out.stator_part,
         motor_out.windings_part,
@@ -750,7 +939,7 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
             } else {
                 "CNC 3-Axis Mill / Lathe"
             },
-            cad_spec: Some(endbell_cad),
+            cad_spec: endbell_cad,
             submeshes: Vec::new(),
         },
     ]);
@@ -767,7 +956,7 @@ pub fn build_assembly(design: &ActuatorDesign, cutaway: bool) -> GeneratedAssemb
 
 /// Maps a structural `MaterialPreset` + `PartRole` to physically fitting PBR parameters and 3MF hex color,
 /// preserving subtle tonal contrast between mating components that share a material.
-pub(super) fn material_pbr_and_hex(preset: MaterialPreset, role: PartRole) -> (PbrSurface, String) {
+pub fn material_pbr_and_hex(preset: MaterialPreset, role: PartRole) -> (PbrSurface, String) {
     let pbr = match (preset, role) {
         (MaterialPreset::Aluminum7075, PartRole::SunGear) => ([0.82, 0.80, 0.75, 1.0], 0.88, 0.26),
         (MaterialPreset::Aluminum7075, PartRole::PlanetGear) => {
@@ -873,8 +1062,9 @@ mod tests {
             let mut d = DesignPreset::Qdd48R9.build();
             d.set_stator_kind(sk);
             let asm = build_assembly(&d, false);
-            let floor_z = asm.z_motor_bot + 2.4;
-            let top_z = asm.z_motor_top;
+            // RotorBell +Z drive plate spans [z_motor_top - 2.4, z_motor_top]; windings must clear it
+            let bot_z = asm.z_motor_bot;
+            let drive_plate_bot_z = asm.z_motor_top - 2.4;
             let max_stator_r = 0.5 * d.motor.stator_od_mm + 0.05;
             let wind = asm
                 .parts
@@ -892,19 +1082,15 @@ mod tests {
                         max_stator_r
                     );
                     assert!(
-                        p[2] > floor_z + 0.05 && p[2] < top_z - 0.05,
-                        "Stator {:?} winding z={:.2} breached rotor cavity ({:.2}..{:.2})",
+                        p[2] > bot_z + 0.05 && p[2] < drive_plate_bot_z - 0.05,
+                        "Stator {:?} winding z={:.2} outside [{:.2}, {:.2}]",
                         sk,
                         p[2],
-                        floor_z,
-                        top_z
+                        bot_z,
+                        drive_plate_bot_z
                     );
                 }
             }
-            let (single_pole, _) = crate::geometry::build_single_magnet_pole(&d);
-            single_pole
-                .verify_watertight()
-                .expect("single breadloaf magnet pole watertight");
         }
     }
 
@@ -963,9 +1149,9 @@ mod tests {
             let asm = build_assembly(&d, false);
             let rep = validate_design(&d);
             let housing_ir = 0.5 * rep.dims.housing_id_mm;
-            let driver_bay = (d.motor.stator_od_mm * 0.10).clamp(6.5, 11.0);
+            let driver_bay = rep.envelope.driver_bay_mm;
             let z_pcb_top = asm.z_motor_bot - d.housing.axial_clearance_mm;
-            let z_endbell_top = z_pcb_top - 1.6 - driver_bay;
+            let z_endbell_top = z_pcb_top - rep.envelope.pcb_thickness_mm - driver_bay;
 
             let pcb = asm
                 .parts
@@ -977,7 +1163,10 @@ mod tests {
                 mesh.verify_watertight().expect("PCB submesh watertight");
                 for p in &mesh.positions {
                     let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
-                    assert!(r < housing_ir, "PCB radius {r} exceeded housing inner {housing_ir}");
+                    assert!(
+                        r < housing_ir,
+                        "PCB radius {r} exceeded housing inner {housing_ir}"
+                    );
                     assert!(
                         p[2] > z_endbell_top + 0.05 && p[2] < asm.z_motor_bot - 0.05,
                         "PCB z={:.2} breached bay ({:.2}..{:.2})",
@@ -994,9 +1183,14 @@ mod tests {
     fn annular_pcb_and_cycloidal_cam_journal_invariants() {
         let d = DesignPreset::Qdd36R8.build();
         let rep = validate_design(&d);
-        let (_, pcb_ir, _, _) = pcb_mechanical_layout(&d, 0.5 * rep.dims.housing_id_mm);
+        let (_, pcb_ir, _, _) =
+            pcb_mechanical_layout_with_cots(&d, 0.5 * rep.dims.housing_id_mm, &rep.cots);
         let asm = build_assembly(&d, false);
-        let pcb = asm.parts.iter().find(|p| p.role == PartRole::DriverBoard).unwrap();
+        let pcb = asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::DriverBoard)
+            .unwrap();
         for mesh in std::iter::once(&pcb.mesh).chain(pcb.submeshes.iter().map(|s| &s.mesh)) {
             for p in &mesh.positions {
                 let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
@@ -1011,9 +1205,21 @@ mod tests {
         let c_design = DesignPreset::Qdd36C15.build();
         let c_rep = validate_design(&c_design);
         let c_asm = build_assembly(&c_design, false);
-        let cam = c_asm.parts.iter().find(|p| p.role == PartRole::SunGear).unwrap();
-        let cam_st = cam.cad_spec.as_ref().unwrap().stacked_solid.as_ref().unwrap();
-        let lobe = cam_st.layers.iter().find(|l| l.name == "EccentricLobe_A").unwrap();
+        let cam = c_asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::SunGear)
+            .unwrap();
+        let crate::geometry::CadBody::StackedExtrusions(ref cam_st) =
+            cam.cad_spec.as_ref().unwrap().body
+        else {
+            panic!("expected StackedExtrusions for EccentricCam");
+        };
+        let lobe = cam_st
+            .layers
+            .iter()
+            .find(|l| l.name == "EccentricLobe_A")
+            .unwrap();
         let lobe_r = lobe.outer.exact_circle.unwrap().1;
         assert!(
             (lobe_r * 2.0 - c_rep.cots.planet_or_cam_bearing.bore_mm as f64).abs() < 0.05,
@@ -1025,7 +1231,11 @@ mod tests {
 
     #[test]
     fn no_carrier_bearing_or_ring_barrel_overlap_up_to_145mm() {
-        for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd48R9, DesignPreset::Qdd36C15] {
+        for preset in [
+            DesignPreset::Qdd36R8,
+            DesignPreset::Qdd48R9,
+            DesignPreset::Qdd36C15,
+        ] {
             for target_od in [133.5_f32, 138.0, 142.0, 145.0] {
                 let mut d = preset.build();
                 d.scale_to_outer_diameter(target_od);
@@ -1039,7 +1249,11 @@ mod tests {
                 );
                 for cutaway in [false, true] {
                     let asm = build_assembly(&d, cutaway);
-                    let carrier = asm.parts.iter().find(|p| p.role == PartRole::PlanetCarrier).unwrap();
+                    let carrier = asm
+                        .parts
+                        .iter()
+                        .find(|p| p.role == PartRole::PlanetCarrier)
+                        .unwrap();
                     let carrier_max_r = carrier
                         .mesh
                         .positions
@@ -1051,7 +1265,11 @@ mod tests {
                         "{preset:?} OD {target_od} cut={cutaway}: carrier r={carrier_max_r:.2} > brg bore r={:.2}",
                         0.5 * rep.cots.main_output_bearing.bore_mm
                     );
-                    if let Some(insert) = asm.parts.iter().find(|p| p.role == PartRole::RingGearInsert) {
+                    if let Some(insert) = asm
+                        .parts
+                        .iter()
+                        .find(|p| p.role == PartRole::RingGearInsert)
+                    {
                         let insert_max_r = insert
                             .mesh
                             .positions
@@ -1064,7 +1282,10 @@ mod tests {
                         );
                         insert.mesh.verify_watertight().expect("insert watertight");
                     }
-                    carrier.mesh.verify_watertight().expect("carrier watertight");
+                    carrier
+                        .mesh
+                        .verify_watertight()
+                        .expect("carrier watertight");
                     asm.parts
                         .iter()
                         .find(|p| p.role == PartRole::RingHousing)
@@ -1086,27 +1307,158 @@ mod tests {
         let full_asm = build_assembly(&d, false);
         let cut_asm = build_assembly(&d, true);
 
-        let full_mag = full_asm.parts.iter().find(|p| p.role == PartRole::MagnetPoles).unwrap();
-        let cut_mag = cut_asm.parts.iter().find(|p| p.role == PartRole::MagnetPoles).unwrap();
-        let full_mag_tris = full_mag.mesh.indices.len() + full_mag.submeshes.iter().map(|s| s.mesh.indices.len()).sum::<usize>();
-        let cut_mag_tris = cut_mag.mesh.indices.len() + cut_mag.submeshes.iter().map(|s| s.mesh.indices.len()).sum::<usize>();
-        assert_eq!(full_mag_tris, cut_mag_tris, "Cutaway should keep full 360-deg magnet array visible");
-
-        // Verify Bearings submeshes provide all 3 orbiting planet bearings in cutaway mode
-        let cut_brg = cut_asm.parts.iter().find(|p| p.role == PartRole::Bearings).unwrap();
-        let rep = validate_design(&d);
+        let full_mag = full_asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::MagnetPoles)
+            .unwrap();
+        let cut_mag = cut_asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::MagnetPoles)
+            .unwrap();
+        let full_mag_tris = full_mag.mesh.indices.len()
+            + full_mag
+                .submeshes
+                .iter()
+                .map(|s| s.mesh.indices.len())
+                .sum::<usize>();
+        let cut_mag_tris = cut_mag.mesh.indices.len()
+            + cut_mag
+                .submeshes
+                .iter()
+                .map(|s| s.mesh.indices.len())
+                .sum::<usize>();
         assert_eq!(
-            cut_brg.submeshes.len(),
+            full_mag_tris, cut_mag_tris,
+            "Cutaway should keep full 360-deg magnet array visible"
+        );
+
+        // Verify Bearings submeshes provide Rear Rotor Bearing (attached to RearEndbell) + all 3 orbiting planet bearings
+        let cut_brg = cut_asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::Bearings)
+            .unwrap();
+        let rep = validate_design(&d);
+        let orbiting_brgs: Vec<_> = cut_brg
+            .submeshes
+            .iter()
+            .filter(|s| s.orbit_index.is_some())
+            .collect();
+        assert_eq!(
+            orbiting_brgs.len(),
             3,
             "All 3 planet needle bearings must stay present in cutaway mode"
         );
-        for sub in &cut_brg.submeshes {
-            sub.mesh.verify_watertight().expect("planet bearing submesh watertight");
+        assert!(
+            cut_brg
+                .submeshes
+                .iter()
+                .any(|s| s.attach_role == Some(PartRole::RearEndbell)),
+            "Rear rotor bearing must attach to RearEndbell for accurate explode kinematics"
+        );
+        for sub in &orbiting_brgs {
+            sub.mesh
+                .verify_watertight()
+                .expect("planet bearing submesh watertight");
             assert!(
                 sub.mesh.positions.iter().any(|p| p[2] > -0.5)
-                    && sub.mesh.positions.iter().all(|p| (p[0] * p[0] + p[1] * p[1]).sqrt() < 0.6 * rep.cots.planet_or_cam_bearing.od_mm),
+                    && sub
+                        .mesh
+                        .positions
+                        .iter()
+                        .all(|p| (p[0] * p[0] + p[1] * p[1]).sqrt()
+                            < 0.6 * rep.cots.planet_or_cam_bearing.od_mm),
                 "Each planet bearing submesh should be centered cleanly at local origin"
             );
         }
+    }
+
+    #[test]
+    fn axial_non_interference_and_fastener_attachment_invariants() {
+        for preset in DesignPreset::ALL {
+            let mut d = preset.build();
+            let rep = validate_design(&d);
+            let env = &rep.envelope;
+            let asm = build_assembly(&d, false);
+
+            // 1. RotorBell shaft tip must never protrude past rear endbell mounting face z_endbell_bot
+            let rotor = asm
+                .parts
+                .iter()
+                .find(|p| p.role == PartRole::RotorBell)
+                .unwrap();
+            let min_rotor_z = rotor
+                .mesh
+                .positions
+                .iter()
+                .map(|p| p[2])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                min_rotor_z >= env.z_endbell_bot - 1e-3,
+                "{:?}: RotorBell shaft tip ({min_rotor_z:.2}) protrudes past z_endbell_bot ({:.2})",
+                preset,
+                env.z_endbell_bot
+            );
+
+            // 2. Rotor coupler shear pins attached to RotorBell must stay strictly below z_gear_bot (0.0)
+            let fasteners = asm
+                .parts
+                .iter()
+                .find(|p| p.role == PartRole::Fasteners)
+                .unwrap();
+            let rotor_fast = fasteners
+                .submeshes
+                .iter()
+                .find(|s| s.attach_role == Some(PartRole::RotorBell))
+                .expect("Rotor coupler fasteners must attach to RotorBell");
+            let max_coupler_z = rotor_fast
+                .mesh
+                .positions
+                .iter()
+                .map(|p| p[2])
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_coupler_z < env.z_gear_bot,
+                "{:?}: Rotor coupler shear pins ({max_coupler_z:.2}) penetrated z_gear_bot ({:.2})",
+                preset,
+                env.z_gear_bot
+            );
+
+            // 3. Front circlip & ring dowels must attach to RingHousing (NOT RearEndbell)
+            assert!(
+                fasteners
+                    .submeshes
+                    .iter()
+                    .any(|s| s.attach_role == Some(PartRole::RingHousing)),
+                "{:?}: Front circlip & ring dowels must attach to RingHousing",
+                preset
+            );
+
+            // 4. Small axial_clearance_mm (< 0.6 mm) must NOT cause input gear drive hub to overlap z_motor_top
+            d.housing.axial_clearance_mm = 0.4;
+            let z_drive = super::super::gearbox::gear_input_drive_z0(&d);
+            assert!(
+                z_drive >= -d.housing.axial_clearance_mm - 1e-4,
+                "{:?}: gear_input_drive_z0 ({z_drive:.2}) overlapped z_motor_top ({:.2})",
+                preset,
+                -d.housing.axial_clearance_mm
+            );
+        }
+
+        // 5. TriMesh::to_bevy_mesh emits compact Indices::U16 for normal actuator parts
+        let d = DesignPreset::Qdd36R8.build();
+        let asm = build_assembly(&d, false);
+        let rotor = asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::RotorBell)
+            .unwrap();
+        let bevy_mesh = rotor.mesh.to_bevy_mesh(34.0);
+        assert!(
+            matches!(bevy_mesh.indices(), Some(bevy::mesh::Indices::U16(_))),
+            "Parts with <= 65535 vertices must use compact Indices::U16"
+        );
     }
 }

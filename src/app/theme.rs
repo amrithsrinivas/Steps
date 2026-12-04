@@ -1,6 +1,18 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use bevy_egui::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
+use bevy_egui::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
+    TextStyle, Visuals,
+};
+
+static FAMILY_SANS_MEDIUM: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name("sans_medium".into()));
+static FAMILY_SANS_BOLD: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name("sans_bold".into()));
+static FAMILY_MONO_MEDIUM: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name("mono_medium".into()));
+static FAMILY_MONO_SEMIBOLD: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name("mono_semibold".into()));
 
 /// Centralized Teenage Engineering OP-1 Field / TX-6 / EP-133 design tokens.
 pub mod palette {
@@ -33,11 +45,11 @@ pub fn font_sans_regular(size: f32) -> FontId {
 }
 
 pub fn font_sans_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sans_medium".into()))
+    FontId::new(size, FAMILY_SANS_MEDIUM.clone())
 }
 
 pub fn font_sans_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sans_bold".into()))
+    FontId::new(size, FAMILY_SANS_BOLD.clone())
 }
 
 pub fn font_mono_regular(size: f32) -> FontId {
@@ -45,11 +57,11 @@ pub fn font_mono_regular(size: f32) -> FontId {
 }
 
 pub fn font_mono_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("mono_medium".into()))
+    FontId::new(size, FAMILY_MONO_MEDIUM.clone())
 }
 
 pub fn font_mono_semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("mono_semibold".into()))
+    FontId::new(size, FAMILY_MONO_SEMIBOLD.clone())
 }
 
 pub fn install_fonts_and_theme(ctx: &egui::Context) {
@@ -105,19 +117,31 @@ pub fn install_fonts_and_theme(ctx: &egui::Context) {
 
     fonts.families.insert(
         FontFamily::Name("sans_medium".into()),
-        vec!["space_grotesk_medium".to_owned(), "space_grotesk_regular".to_owned()],
+        vec![
+            "space_grotesk_medium".to_owned(),
+            "space_grotesk_regular".to_owned(),
+        ],
     );
     fonts.families.insert(
         FontFamily::Name("sans_bold".into()),
-        vec!["space_grotesk_bold".to_owned(), "space_grotesk_medium".to_owned()],
+        vec![
+            "space_grotesk_bold".to_owned(),
+            "space_grotesk_medium".to_owned(),
+        ],
     );
     fonts.families.insert(
         FontFamily::Name("mono_medium".into()),
-        vec!["ibm_plex_mono_medium".to_owned(), "ibm_plex_mono_regular".to_owned()],
+        vec![
+            "ibm_plex_mono_medium".to_owned(),
+            "ibm_plex_mono_regular".to_owned(),
+        ],
     );
     fonts.families.insert(
         FontFamily::Name("mono_semibold".into()),
-        vec!["ibm_plex_mono_semibold".to_owned(), "ibm_plex_mono_medium".to_owned()],
+        vec![
+            "ibm_plex_mono_semibold".to_owned(),
+            "ibm_plex_mono_medium".to_owned(),
+        ],
     );
 
     ctx.set_fonts(fonts);

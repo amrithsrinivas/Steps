@@ -99,7 +99,8 @@ pub fn qdd_36_r8() -> ActuatorDesign {
 pub fn qdd_48_r9() -> ActuatorDesign {
     ActuatorDesign {
         name: "QDD-48R9".to_string(),
-        description: "48V High-torque 9:1 QDD actuator with distributed end-turn windings".to_string(),
+        description: "48V High-torque 9:1 QDD actuator with distributed end-turn windings"
+            .to_string(),
         gearbox: GearboxSpec::Planetary(PlanetaryGearboxParams {
             module_mm: 0.75,
             pressure_angle_deg: 20.0,
@@ -121,9 +122,9 @@ pub fn qdd_48_r9() -> ActuatorDesign {
             stator_id_mm: 52.0,
             stator_height_mm: 15.0,
             slot_count: 36,
-            pole_pairs: 21,
+            pole_pairs: 12,
             stator_topology: StatorTopology::DistributedWound {
-                coil_pitch_slots: 3,
+                coil_pitch_slots: 2,
                 end_turn_overhang_mm: 4.5,
                 layers: 2,
             },
@@ -155,7 +156,10 @@ pub fn qdd_48_r9() -> ActuatorDesign {
         gear_material: MaterialPreset::Steel4140,
         housing_material: MaterialPreset::Aluminum7075,
         carrier_material: MaterialPreset::Aluminum7075,
-        manufacturing: ManufacturingParams::default(),
+        manufacturing: ManufacturingParams {
+            rotor_back_iron_thickness_mm: 2.4,
+            ..ManufacturingParams::default()
+        },
     }
 }
 
@@ -219,6 +223,7 @@ pub fn qdd_24_r6() -> ActuatorDesign {
         carrier_material: MaterialPreset::Aluminum7075,
         manufacturing: ManufacturingParams {
             fabrication_process: FabricationProcess::SlsMjfNylon,
+            part_processes: Some(super::params::PartProcessMatrix::hybrid_carbon_nylon()),
             xy_contour_comp_mm: -0.04,
             hole_expansion_comp_mm: 0.10,
             ..ManufacturingParams::default()
@@ -230,7 +235,8 @@ pub fn qdd_24_r6() -> ActuatorDesign {
 pub fn qdd_36_c15() -> ActuatorDesign {
     ActuatorDesign {
         name: "QDD-36C15".to_string(),
-        description: "36V Dual-disc 15:1 Cycloidal actuator driven by a Toroidal-wound BLDC stator".to_string(),
+        description: "36V Dual-disc 15:1 Cycloidal actuator driven by a Toroidal-wound BLDC stator"
+            .to_string(),
         gearbox: GearboxSpec::Cycloidal(CycloidalGearboxParams {
             num_lobes: 15,
             pin_count: 16,
@@ -258,7 +264,7 @@ pub fn qdd_36_c15() -> ActuatorDesign {
                 radial_build_mm: 2.6,
             },
             turns_per_coil: 10,
-            winding_parallel_paths: 2,
+            winding_parallel_paths: 1,
             auto_sync_emag: false,
             kv_rpm_per_v: 110.0,
             phase_resistance_ohm: 0.082,

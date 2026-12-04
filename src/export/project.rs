@@ -1,18 +1,170 @@
+//! Versioned `.steps.json` project serialization (with legacy unversioned fallback and load-time
+//! finite/bounds sanitization) and Markdown specification export.
+
 use std::path::Path;
 
-use crate::design::{ActuatorDesign, GearboxSpec, validate_design};
-use crate::sim::analyze_performance;
+use serde::{Deserialize, Serialize};
 
-/// Serialize parametric actuator design to pretty JSON bytes.
-pub fn serialize_project_json_bytes(design: &ActuatorDesign) -> Result<Vec<u8>, String> {
-    serde_json::to_vec_pretty(design).map_err(|e| format!("Failed to serialize design: {e}"))
+use crate::design::{
+    ActuatorDesign, GearboxSpec, StatorTopology, ValidationReport, validate_design,
+};
+use crate::sim::{PerformanceSummary, analyze_performance_with_report};
+
+pub const PROJECT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProjectEnvelope {
+    schema_version: u32,
+    design: ActuatorDesign,
 }
 
-/// Parse parametric actuator design from UTF-8 JSON bytes and synchronize derived dimensions.
-pub fn parse_project_json_bytes(bytes: &[u8]) -> Result<ActuatorDesign, String> {
-    let mut design: ActuatorDesign = serde_json::from_slice(bytes)
-        .map_err(|e| format!("Invalid .steps.json format: {e}"))?;
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ProjectFileWire {
+    Versioned(Box<ProjectEnvelope>),
+    Legacy(Box<ActuatorDesign>),
+}
+
+/// Sanitize loaded floating-point parameters so NaN/Inf/out-of-range values from hand-edited JSON
+/// cannot panic CAD builders or destabilize ODE solvers.
+fn sanitize_loaded_design(design: &mut ActuatorDesign) {
+    let clamp_finite = |v: &mut f32, lo: f32, hi: f32, fallback: f32| {
+        if !v.is_finite() {
+            *v = fallback;
+        } else {
+            *v = v.clamp(lo, hi);
+        }
+    };
+
+    match &mut design.gearbox {
+        GearboxSpec::Planetary(g) => {
+            clamp_finite(&mut g.module_mm, 0.3, 3.0, 0.8);
+            clamp_finite(&mut g.pressure_angle_deg, 14.5, 30.0, 20.0);
+            clamp_finite(&mut g.helix_angle_deg, 0.0, 30.0, 0.0);
+            clamp_finite(&mut g.face_width_mm, 2.0, 40.0, 10.0);
+            clamp_finite(&mut g.backlash_mm, 0.0, 0.5, 0.06);
+            clamp_finite(&mut g.profile_shift_sun, -0.5, 0.8, 0.2);
+            clamp_finite(&mut g.profile_shift_planet, -0.5, 0.8, 0.0);
+            clamp_finite(&mut g.sun_bore_mm, 2.0, 40.0, 6.0);
+            clamp_finite(&mut g.planet_bore_mm, 3.0, 50.0, 16.0);
+            g.sun_teeth = g.sun_teeth.clamp(6, 60);
+            g.planet_teeth = g.planet_teeth.clamp(6, 90);
+            g.num_planets = g.num_planets.clamp(1, 8);
+        }
+        GearboxSpec::Cycloidal(c) => {
+            c.num_lobes = c.num_lobes.clamp(5, 60);
+            c.disc_count = c.disc_count.clamp(1, 2);
+            c.output_pin_count = c.output_pin_count.clamp(3, 12);
+            clamp_finite(&mut c.pin_circle_radius_mm, 12.0, 120.0, 38.5);
+            clamp_finite(&mut c.roller_radius_mm, 0.5, 10.0, 2.0);
+            clamp_finite(&mut c.eccentricity_mm, 0.15, 6.0, 1.25);
+            clamp_finite(&mut c.disc_thickness_mm, 2.0, 20.0, 5.0);
+            clamp_finite(&mut c.backlash_mm, 0.0, 0.5, 0.04);
+            clamp_finite(&mut c.input_bore_mm, 2.0, 30.0, 6.0);
+            clamp_finite(&mut c.cam_bearing_od_mm, 6.0, 60.0, 15.0);
+            clamp_finite(&mut c.output_pin_circle_mm, 12.0, 140.0, 48.0);
+            clamp_finite(&mut c.output_pin_dia_mm, 1.5, 16.0, 5.0);
+        }
+    }
+
+    let m = &mut design.motor;
+    m.slot_count = m.slot_count.clamp(6, 72);
+    m.pole_pairs = m.pole_pairs.clamp(2, 42);
+    clamp_finite(&mut m.stator_od_mm, 24.0, 160.0, 72.0);
+    clamp_finite(
+        &mut m.stator_id_mm,
+        8.0,
+        (m.stator_od_mm - 6.0).max(8.0),
+        46.0,
+    );
+    clamp_finite(&mut m.stator_height_mm, 4.0, 50.0, 12.0);
+    match &mut m.stator_topology {
+        StatorTopology::SlottedConcentrated { slot_fill_factor } => {
+            clamp_finite(slot_fill_factor, 0.15, 0.75, 0.48);
+        }
+        StatorTopology::DistributedWound {
+            coil_pitch_slots,
+            end_turn_overhang_mm,
+            layers,
+        } => {
+            *coil_pitch_slots = (*coil_pitch_slots).clamp(1, (m.slot_count / 2).max(2));
+            clamp_finite(end_turn_overhang_mm, 1.0, 20.0, 4.5);
+            *layers = (*layers).clamp(1, 2);
+        }
+        StatorTopology::ToroidalWound {
+            yoke_thickness_mm,
+            radial_build_mm,
+        } => {
+            clamp_finite(yoke_thickness_mm, 1.5, 25.0, 5.5);
+            clamp_finite(radial_build_mm, 0.8, 15.0, 2.8);
+        }
+        StatorTopology::Slotless {
+            winding_thickness_mm,
+            end_turn_overhang_mm,
+        } => {
+            clamp_finite(winding_thickness_mm, 1.0, 15.0, 3.0);
+            clamp_finite(end_turn_overhang_mm, 1.0, 20.0, 4.0);
+        }
+    }
+    clamp_finite(&mut m.kv_rpm_per_v, 10.0, 1000.0, 100.0);
+    clamp_finite(&mut m.phase_resistance_ohm, 0.005, 10.0, 0.09);
+    clamp_finite(&mut m.phase_inductance_uh, 5.0, 10_000.0, 140.0);
+    clamp_finite(&mut m.bus_voltage_v, 6.0, 120.0, 36.0);
+    clamp_finite(&mut m.cont_current_a, 0.5, 200.0, 18.0);
+    clamp_finite(&mut m.peak_current_a, m.cont_current_a, 400.0, 45.0);
+    clamp_finite(&mut m.winding_max_temp_c, 60.0, 200.0, 120.0);
+    clamp_finite(&mut m.thermal_resistance_c_per_w, 0.1, 15.0, 1.65);
+    clamp_finite(&mut m.thermal_capacitance_j_per_c, 5.0, 500.0, 42.0);
+
+    let h = &mut design.housing;
+    h.mounting_bolt_count = h.mounting_bolt_count.clamp(3, 12);
+    h.output_bolt_count = h.output_bolt_count.clamp(3, 12);
+    clamp_finite(&mut h.output_bolt_circle_mm, 10.0, 180.0, 38.0);
+    clamp_finite(&mut h.wall_thickness_mm, 2.0, 20.0, 5.5);
+    clamp_finite(&mut h.flange_thickness_mm, 2.0, 20.0, 5.0);
+    clamp_finite(&mut h.axial_clearance_mm, 0.2, 6.0, 1.2);
+    clamp_finite(&mut h.cutaway_arc_deg, 90.0, 330.0, 225.0);
+    clamp_finite(&mut h.endbell_od_mm, 0.0, 210.0, 0.0);
+
+    let mfg = &mut design.manufacturing;
+    clamp_finite(&mut mfg.rotor_back_iron_thickness_mm, 0.6, 5.0, 2.0);
+    clamp_finite(&mut mfg.load_moment_arm_mm, 25.0, 1000.0, 150.0);
+    clamp_finite(&mut mfg.xy_contour_comp_mm, -0.5, 0.5, 0.0);
+    clamp_finite(&mut mfg.hole_expansion_comp_mm, -0.5, 1.0, 0.0);
+    clamp_finite(&mut mfg.encoder_magnet_dia_mm, 3.0, 16.0, 6.0);
+    clamp_finite(&mut mfg.encoder_magnet_thickness_mm, 0.8, 5.0, 2.5);
+
     design.sync_derived();
+    design.sync_emag_parameters();
+}
+
+/// Serialize parametric actuator design wrapped in a schema-versioned JSON envelope.
+pub fn serialize_project_json_bytes(design: &ActuatorDesign) -> Result<Vec<u8>, String> {
+    let env = ProjectEnvelope {
+        schema_version: PROJECT_SCHEMA_VERSION,
+        design: design.clone(),
+    };
+    serde_json::to_vec_pretty(&env).map_err(|e| format!("Failed to serialize design: {e}"))
+}
+
+/// Parse parametric actuator design from either versioned `{ "schema_version": 1, "design": ... }`
+/// or legacy unversioned `.steps.json` bytes, sanitizing bounds and synchronizing derived fields.
+pub fn parse_project_json_bytes(bytes: &[u8]) -> Result<ActuatorDesign, String> {
+    let wire: ProjectFileWire =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid .steps.json format: {e}"))?;
+    let mut design = match wire {
+        ProjectFileWire::Versioned(env) => {
+            if env.schema_version == 0 || env.schema_version > PROJECT_SCHEMA_VERSION {
+                return Err(format!(
+                    "Unsupported .steps.json schema_version {} (supported: 1..={})",
+                    env.schema_version, PROJECT_SCHEMA_VERSION
+                ));
+            }
+            env.design
+        }
+        ProjectFileWire::Legacy(d) => *d,
+    };
+    sanitize_loaded_design(&mut design);
     Ok(design)
 }
 
@@ -32,7 +184,16 @@ pub fn load_project_json(path: &Path) -> Result<ActuatorDesign, String> {
 /// Format an engineering spec sheet & BOM summary in Markdown.
 pub fn format_spec_markdown(design: &ActuatorDesign) -> String {
     let report = validate_design(design);
-    let perf = analyze_performance(design, 25.0);
+    let perf = analyze_performance_with_report(design, &report, 25.0);
+    format_spec_markdown_with_report(design, &report, &perf)
+}
+
+/// Zero-redundant-validation Markdown spec sheet reusing cached `ValidationReport` & `PerformanceSummary`.
+pub fn format_spec_markdown_with_report(
+    design: &ActuatorDesign,
+    report: &ValidationReport,
+    perf: &PerformanceSummary,
+) -> String {
     let m = &design.motor;
     let gearbox_block = match &design.gearbox {
         GearboxSpec::Planetary(g) => format!(

@@ -1,9 +1,9 @@
 use std::io::Cursor;
 
-use dxf::{Drawing, LwPolylineVertex};
 use dxf::entities::{Circle, Entity, EntityType, LwPolyline, Text};
 use dxf::enums::{AcadVersion, Units};
 use dxf::tables::Layer;
+use dxf::{Drawing, LwPolylineVertex};
 
 use crate::geometry::{CadContour2D, DxfDrawingSpec, GeneratedAssembly};
 
@@ -101,16 +101,23 @@ pub fn encode_dxf_bytes(spec: &DxfDrawingSpec) -> Result<Vec<u8>, String> {
 }
 
 /// Collect all Wire-EDM gear profiles, stamping lamination sheets, and mechanical PCB outlines
-/// as `(filename.dxf, dxf_bytes)`.
+/// as `(filename.dxf, dxf_bytes)`, including sub-part DXFs (e.g., Cycloidal Disc B).
 pub fn collect_dxf_entries(asm: &GeneratedAssembly) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     for part in &asm.parts {
-        let Some(ref spec) = part.cad_spec else {
-            continue;
-        };
-        for dxf_spec in &spec.dxf_drawings {
-            let bytes = encode_dxf_bytes(dxf_spec)?;
-            out.push((format!("{}.dxf", dxf_spec.file_stem), bytes));
+        if let Some(ref spec) = part.cad_spec {
+            for dxf_spec in &spec.dxf_drawings {
+                let bytes = encode_dxf_bytes(dxf_spec)?;
+                out.push((format!("{}.dxf", dxf_spec.file_stem), bytes));
+            }
+        }
+        for sub in &part.submeshes {
+            if let Some(ref spec) = sub.cad_spec {
+                for dxf_spec in &spec.dxf_drawings {
+                    let bytes = encode_dxf_bytes(dxf_spec)?;
+                    out.push((format!("{}.dxf", dxf_spec.file_stem), bytes));
+                }
+            }
         }
     }
     Ok(out)

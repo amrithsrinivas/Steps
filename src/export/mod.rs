@@ -8,14 +8,25 @@ pub mod stl;
 pub mod threemf_export;
 
 pub use bom::{
-    format_assembly_instructions_md, format_cots_bom_csv, format_tolerances_csv,
-    format_winding_emag_csv,
+    format_assembly_instructions_md, format_assembly_instructions_md_with_report,
+    format_cots_bom_csv, format_cots_bom_csv_with_report, format_tolerances_csv,
+    format_tolerances_csv_with_report, format_winding_emag_csv,
+    format_winding_emag_csv_with_report,
 };
-pub use drawing_svg::collect_svg_drawing_entries;
+pub use drawing_svg::{collect_svg_drawing_entries, collect_svg_drawing_entries_with_report};
 pub use dxf_export::{collect_dxf_entries, encode_dxf_bytes};
-pub use pack::{export_manufacturing_pack_zip, export_manufacturing_pack_zip_bytes};
-pub use project::{format_spec_markdown, load_project_json, save_project_json};
-pub use step::{collect_step_entries, export_all_steps, export_part_step_string};
+pub use pack::{
+    export_manufacturing_pack_zip, export_manufacturing_pack_zip_bytes,
+    export_manufacturing_pack_zip_with_report,
+};
+pub use project::{
+    format_spec_markdown, format_spec_markdown_with_report, load_project_json,
+    parse_project_json_bytes, save_project_json, serialize_project_json_bytes,
+};
+pub use step::{
+    collect_step_entries, collect_step_entries_with_report, export_all_steps,
+    export_part_step_string,
+};
 pub use stl::{collect_stl_entries, export_all_stls, export_part_stl};
 pub use threemf_export::export_assembly_3mf;
 
@@ -29,11 +40,26 @@ mod tests {
     use crate::geometry::build_assembly;
 
     fn assert_valid_step_ap214(text: &str, label: &str) {
-        assert!(text.starts_with("ISO-10303-21;"), "{label}: missing STEP header");
-        assert!(text.trim_end().ends_with("END-ISO-10303-21;"), "{label}: missing STEP footer");
-        assert!(text.contains("AUTOMOTIVE_DESIGN"), "{label}: missing AP214 schema");
-        assert!(text.contains("MANIFOLD_SOLID_BREP") || text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"), "{label}: missing B-Rep solid");
-        assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"), "{label}: missing millimeter unit");
+        assert!(
+            text.starts_with("ISO-10303-21;"),
+            "{label}: missing STEP header"
+        );
+        assert!(
+            text.trim_end().ends_with("END-ISO-10303-21;"),
+            "{label}: missing STEP footer"
+        );
+        assert!(
+            text.contains("AUTOMOTIVE_DESIGN"),
+            "{label}: missing AP214 schema"
+        );
+        assert!(
+            text.contains("MANIFOLD_SOLID_BREP") || text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"),
+            "{label}: missing B-Rep solid"
+        );
+        assert!(
+            text.contains("SI_UNIT(.MILLI.,.METRE.)"),
+            "{label}: missing millimeter unit"
+        );
 
         let mut max_id = 0usize;
         let mut defined_ids = std::collections::HashSet::new();
@@ -95,7 +121,8 @@ mod tests {
                 assert!(!stl.faces.is_empty(), "STL {} had 0 faces", f.display());
             }
             let full_stl = dir.join("full_assembly.stl");
-            let full = stl_io::read_stl(&mut BufReader::new(File::open(&full_stl).unwrap())).unwrap();
+            let full =
+                stl_io::read_stl(&mut BufReader::new(File::open(&full_stl).unwrap())).unwrap();
             let submesh_tris: usize = asm
                 .parts
                 .iter()
@@ -125,7 +152,11 @@ mod tests {
 
     #[test]
     fn step_ap214_dxf_and_manufacturing_pack_zip_roundtrip() {
-        for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd36C15, DesignPreset::Qdd24R6] {
+        for preset in [
+            DesignPreset::Qdd36R8,
+            DesignPreset::Qdd36C15,
+            DesignPreset::Qdd24R6,
+        ] {
             let design = preset.build();
             let asm = build_assembly(&design, false);
 
@@ -180,11 +211,19 @@ mod tests {
                 assert!(f.size() > 0, "Empty ZIP entry {entry_name}");
                 names.push(entry_name);
             }
-            assert!(names.iter().any(|n| n.starts_with("step/") && n.ends_with(".step")));
+            assert!(
+                names
+                    .iter()
+                    .any(|n| n.starts_with("step/") && n.ends_with(".step"))
+            );
             assert!(names.iter().any(|n| n == "dxf/pcb_mechanical_outline.dxf"));
             assert!(names.iter().any(|n| n == "dxf/stator_lamination.dxf"));
             assert!(names.iter().any(|n| n == "stl/ring_gear_insert.stl"));
-            assert!(names.iter().any(|n| n.starts_with("drawings/") && n.ends_with(".svg")));
+            assert!(
+                names
+                    .iter()
+                    .any(|n| n.starts_with("drawings/") && n.ends_with(".svg"))
+            );
             assert!(names.iter().any(|n| n == "bom/bom_cots_hardware.csv"));
             assert!(names.iter().any(|n| n == "bom/machining_tolerances.csv"));
             assert!(names.iter().any(|n| n == "bom/winding_and_performance.csv"));
@@ -205,7 +244,10 @@ mod tests {
         let nom = DesignPreset::Qdd36R8.build();
         let nom_asm = build_assembly(&nom, false);
         let nom_stls = collect_stl_entries(&nom, &nom_asm).unwrap();
-        let (_, nom_endbell_stl) = nom_stls.iter().find(|(n, _)| n == "rear_endbell.stl").unwrap();
+        let (_, nom_endbell_stl) = nom_stls
+            .iter()
+            .find(|(n, _)| n == "rear_endbell.stl")
+            .unwrap();
         let nom_mesh = stl_io::read_stl(&mut Cursor::new(nom_endbell_stl)).unwrap();
         let min_nom_r = nom_mesh
             .vertices
@@ -229,7 +271,10 @@ mod tests {
             "FDM compensated bore radius ({min_stl_r:.3}) should exceed nominal ({min_nom_r:.3})"
         );
         let steps = collect_step_entries(&fdm, &asm).unwrap();
-        let (_, insert_step) = steps.iter().find(|(n, _)| n == "ring_gear_insert.step").unwrap();
+        let (_, insert_step) = steps
+            .iter()
+            .find(|(n, _)| n == "ring_gear_insert.step")
+            .unwrap();
         assert!(insert_step.contains("FACE_BOUND"));
 
         // 6. Verify Frameless COTS Kit omits stator lamination DXF & lists kit SKU in BOM
@@ -272,32 +317,7 @@ mod tests {
 
         for fname in ["rear_endbell.step", "sun_gear.step", "planet_carrier.step"] {
             let (_, txt) = steps.iter().find(|(n, _)| n == fname).unwrap();
-            let mut edge_ref_counts: std::collections::HashMap<usize, (usize, usize)> =
-                std::collections::HashMap::new();
-            for line in txt.lines() {
-                if let Some(rest) = line.split_once("ORIENTED_EDGE(").map(|(_, r)| r)
-                    && let Some(hash_pos) = rest.find('#')
-                {
-                    let after = &rest[hash_pos + 1..];
-                    if let Some((num_s, tail)) = after.split_once(',')
-                        && let Ok(edge_id) = num_s.trim().parse::<usize>()
-                    {
-                        let entry = edge_ref_counts.entry(edge_id).or_insert((0, 0));
-                        if tail.contains(".T.") {
-                            entry.0 += 1;
-                        } else if tail.contains(".F.") {
-                            entry.1 += 1;
-                        }
-                    }
-                }
-            }
-            assert!(!edge_ref_counts.is_empty(), "{fname}: no oriented edges found");
-            for (edge_id, (t_cnt, f_cnt)) in &edge_ref_counts {
-                assert!(
-                    *t_cnt >= 1 && *t_cnt == *f_cnt,
-                    "{fname}: EDGE_CURVE #{edge_id} open/unmatched half-edges (T={t_cnt}, F={f_cnt})"
-                );
-            }
+            assert_step_manifold_half_edges(txt, fname);
         }
 
         // Cycloidal Disc B STL under FDM shrinkage compensation must expand relative to nominal
@@ -330,5 +350,337 @@ mod tests {
             max_stl_r < max_nom_r - 0.05,
             "Compensated Cycloidal Disc B outer r ({max_stl_r:.3}) should reflect -0.15 mm XY comp vs nominal ({max_nom_r:.3})"
         );
+    }
+
+    fn assert_step_manifold_half_edges(txt: &str, label: &str) {
+        let mut edge_ref_counts: std::collections::HashMap<usize, (usize, usize)> =
+            std::collections::HashMap::new();
+        for line in txt.lines() {
+            if let Some(rest) = line.split_once("ORIENTED_EDGE(").map(|(_, r)| r)
+                && let Some(hash_pos) = rest.find('#')
+            {
+                let after = &rest[hash_pos + 1..];
+                if let Some((num_s, tail)) = after.split_once(',')
+                    && let Ok(edge_id) = num_s.trim().parse::<usize>()
+                {
+                    let entry = edge_ref_counts.entry(edge_id).or_insert((0, 0));
+                    if tail.contains(".T.") {
+                        entry.0 += 1;
+                    } else if tail.contains(".F.") {
+                        entry.1 += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            !edge_ref_counts.is_empty(),
+            "{label}: no oriented edges found"
+        );
+        for (edge_id, (t_cnt, f_cnt)) in &edge_ref_counts {
+            assert!(
+                *t_cnt >= 1 && *t_cnt == *f_cnt,
+                "{label}: EDGE_CURVE #{edge_id} open/unmatched half-edges (T={t_cnt}, F={f_cnt})"
+            );
+        }
+    }
+
+    #[test]
+    fn helical_and_cycloidal_step_solids_are_strictly_manifold() {
+        // 1. Helical planetary gears (helix = 12 deg)
+        let mut hel = DesignPreset::Qdd36R8.build();
+        if let crate::design::GearboxSpec::Planetary(ref mut g) = hel.gearbox {
+            g.helix_angle_deg = 12.0;
+        }
+        let hel_asm = build_assembly(&hel, false);
+        let hel_steps = collect_step_entries(&hel, &hel_asm).expect("helical STEPs");
+        for (name, txt) in &hel_steps {
+            assert_valid_step_ap214(txt, name);
+            assert_step_manifold_half_edges(txt, name);
+        }
+
+        // 2. Cycloidal Qdd36C15 (EccentricCam, Disc A, Disc B, PinRingInsert, cam bearings & ring rollers in assembly)
+        let cyc = DesignPreset::Qdd36C15.build();
+        let cyc_asm = build_assembly(&cyc, false);
+        let cyc_steps = collect_step_entries(&cyc, &cyc_asm).expect("cycloidal STEPs");
+        assert!(
+            cyc_steps.iter().any(|(n, _)| n == "planet_gear_2.step"),
+            "Cycloidal standalone STEPs must include Disc B (planet_gear_2.step)"
+        );
+        for (name, txt) in &cyc_steps {
+            assert_valid_step_ap214(txt, name);
+            assert_step_manifold_half_edges(txt, name);
+            if name.ends_with("_assembly.step") {
+                assert!(txt.contains("cycloidal_disc_b"));
+                assert!(txt.contains("cots_cam_brg_1"));
+                assert!(txt.contains("cots_ring_roller_1"));
+            }
+        }
+
+        // 3. Toroidal stator lamination DXF must be smooth circles (no slotted tooth polyline)
+        let cyc_dxfs = collect_dxf_entries(&cyc_asm).expect("cycloidal DXFs");
+        assert!(
+            cyc_dxfs
+                .iter()
+                .any(|(n, _)| n == "cycloidal_disc_b_wire_edm.dxf"),
+            "Cycloidal DXFs must include Disc B"
+        );
+        let (_, lam_bytes) = cyc_dxfs
+            .iter()
+            .find(|(n, _)| n == "stator_lamination.dxf")
+            .unwrap();
+        let lam_drawing = dxf::Drawing::load(&mut Cursor::new(lam_bytes)).unwrap();
+        let circle_cnt = lam_drawing
+            .entities()
+            .filter(|e| matches!(e.specific, dxf::entities::EntityType::Circle(_)))
+            .count();
+        assert_eq!(
+            circle_cnt, 2,
+            "Toroidal lamination DXF should export 2 concentric circles, got {circle_cnt}"
+        );
+    }
+
+    #[test]
+    fn hybrid_print_compensation_scope_monolithic_teeth_svg_dims_and_legacy_json() {
+        // 1. Hybrid Qdd24R6: printed RingHousing & RearEndbell compensated; CNC/EDM SunGear & PlanetGear nominal in STL & 3MF!
+        let mut hyb = DesignPreset::Qdd24R6.build();
+        hyb.manufacturing.xy_contour_comp_mm = -0.15;
+        hyb.manufacturing.hole_expansion_comp_mm = 0.24;
+        let hyb_asm = build_assembly(&hyb, false);
+
+        let stls = collect_stl_entries(&hyb, &hyb_asm).unwrap();
+        let max_stl_r = |fname: &str| {
+            let (_, bytes) = stls.iter().find(|(n, _)| n == fname).unwrap();
+            stl_io::read_stl(&mut Cursor::new(bytes))
+                .unwrap()
+                .vertices
+                .iter()
+                .map(|v| v[0].hypot(v[1]))
+                .fold(0.0_f32, f32::max)
+        };
+        let max_part_r = |role: crate::geometry::PartRole| {
+            hyb_asm
+                .parts
+                .iter()
+                .find(|p| p.role == role)
+                .unwrap()
+                .mesh
+                .positions
+                .iter()
+                .map(|p| p[0].hypot(p[1]))
+                .fold(0.0_f32, f32::max)
+        };
+        // Printed RearEndbell shrinks by 0.15 mm radius
+        assert!(
+            max_stl_r("rear_endbell.stl")
+                < max_part_r(crate::geometry::PartRole::RearEndbell) - 0.10,
+            "Printed rear_endbell.stl must be compensated"
+        );
+        // CNC/EDM SunGear remains strictly nominal!
+        assert!(
+            (max_stl_r("sun_gear.stl") - max_part_r(crate::geometry::PartRole::SunGear)).abs()
+                < 1e-3,
+            "Metal CNC/EDM sun_gear.stl must NOT receive polymer print compensation"
+        );
+
+        // Verify 3MF applies the exact same per-part compensation by checking actual 3MF vertex radii
+        let threemf_bytes = threemf_export::export_assembly_3mf_bytes(&hyb, &hyb_asm).unwrap();
+        let meshes_3mf = threemf::read(Cursor::new(threemf_bytes)).unwrap();
+        assert!(!meshes_3mf.is_empty());
+        let nom_endbell_r = max_part_r(crate::geometry::PartRole::RearEndbell);
+        let nom_sun_r = max_part_r(crate::geometry::PartRole::SunGear);
+        let max_3mf_r_for = |partnum: &str| -> f32 {
+            let obj = meshes_3mf
+                .iter()
+                .flat_map(|model| model.resources.object.iter())
+                .find(|o| o.partnumber.as_deref() == Some(partnum))
+                .unwrap_or_else(|| panic!("3MF missing object with partnumber {partnum}"));
+            obj.mesh
+                .as_ref()
+                .expect("3MF object mesh")
+                .vertices
+                .vertex
+                .iter()
+                .map(|v| (v.x as f32).hypot(v.y as f32))
+                .fold(0.0_f32, f32::max)
+        };
+        let endbell_3mf_r = max_3mf_r_for("rear_endbell");
+        assert!(
+            (endbell_3mf_r - (nom_endbell_r - 0.15)).abs() < 0.05,
+            "3MF printed Rear Endbell outer r ({endbell_3mf_r:.3}) should shrink by -0.15 mm vs nominal ({nom_endbell_r:.3})"
+        );
+        let sun_3mf_r = max_3mf_r_for("sun_gear");
+        assert!(
+            (sun_3mf_r - nom_sun_r).abs() < 1e-2,
+            "3MF metal Sun Gear outer r ({sun_3mf_r:.3}) must remain nominal ({nom_sun_r:.3})"
+        );
+
+        // Verify printed RearEndbell & RotorBell keep radial weld seams fused under print compensation (zero split gap!)
+        let (_, hyb_endbell_bytes) = stls.iter().find(|(n, _)| n == "rear_endbell.stl").unwrap();
+        let hyb_endbell_stl = stl_io::read_stl(&mut Cursor::new(hyb_endbell_bytes)).unwrap();
+        let mut fdm_full = DesignPreset::Qdd24R6.build();
+        fdm_full.apply_fabrication_process(FabricationProcess::FdmPolymer);
+        fdm_full.manufacturing.xy_contour_comp_mm = -0.15;
+        fdm_full.manufacturing.hole_expansion_comp_mm = 0.24;
+        let fdm_full_asm = build_assembly(&fdm_full, false);
+        let fdm_full_stls = collect_stl_entries(&fdm_full, &fdm_full_asm).unwrap();
+        let (_, rotor_stl_bytes) = fdm_full_stls
+            .iter()
+            .find(|(n, _)| n == "rotor_bell.stl")
+            .unwrap();
+        let rotor_stl = stl_io::read_stl(&mut Cursor::new(rotor_stl_bytes)).unwrap();
+        assert!(
+            hyb_endbell_stl.faces.len() > 200 && rotor_stl.faces.len() > 200,
+            "Compensated RearEndbell and RotorBell STLs should contain complete manifold geometry"
+        );
+        // Check RearEndbell has triangles bridging the flange/tower join (no air gap between flange inner loop and tower OD)
+        let flange_z0 = hyb_endbell_stl
+            .vertices
+            .iter()
+            .map(|v| v[2])
+            .fold(f32::INFINITY, f32::min);
+        let seam_radii: Vec<f32> = hyb_endbell_stl
+            .vertices
+            .iter()
+            .filter(|v| (v[2] - flange_z0).abs() < 0.05)
+            .map(|v| v[0].hypot(v[1]))
+            .collect();
+        let mut sorted_r = seam_radii;
+        sorted_r.sort_by(|a, b| a.total_cmp(b));
+        sorted_r.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+        // On z_endbell_bot, vertices exist at ret_lip_r, hub_brg_or (welded seam, single unique radius!), holes, and end_or.
+        // If flange_plate inner loop expanded (+0.12) while tower shrank (-0.15), there would be a 0.27 mm split pair around hub_brg_or!
+        let tower_rep = crate::design::validate_design(&hyb);
+        let tower_r = crate::geometry::pcb::stator_tower_outer_radius_mm(
+            &hyb,
+            tower_rep.cots.rotor_bearing.od_mm,
+        )
+        .max(0.5 * tower_rep.cots.rotor_bearing.od_mm + 1.2);
+        let near_seam: Vec<f32> = sorted_r
+            .iter()
+            .copied()
+            .filter(|&r| (r - tower_r).abs() < 0.40)
+            .collect();
+        assert_eq!(
+            near_seam.len(),
+            1,
+            "RearEndbell flange/tower seam split into multiple radii {near_seam:?} around nominal {tower_r:.3} mm!"
+        );
+
+        // 2. Monolithic (!split_ring_housing) printed housing preserves internal ring gear teeth in STL & STEP
+        let mut mono = DesignPreset::Qdd36R8.build();
+        mono.apply_fabrication_process(FabricationProcess::FdmPolymer);
+        mono.manufacturing.split_ring_housing = false;
+        let mono_asm = build_assembly(&mono, false);
+        let mono_stls = collect_stl_entries(&mono, &mono_asm).unwrap();
+        let (_, barrel_stl) = mono_stls
+            .iter()
+            .find(|(n, _)| n == "motor_housing_barrel.stl")
+            .unwrap();
+        let barrel_read = stl_io::read_stl(&mut Cursor::new(barrel_stl)).unwrap();
+        let min_r = barrel_read
+            .vertices
+            .iter()
+            .map(|v| v[0].hypot(v[1]))
+            .fold(f32::INFINITY, f32::min);
+        let ring_tip_r = match &mono.gearbox {
+            crate::design::GearboxSpec::Planetary(g) => 0.5 * g.ring_tip_dia_mm(),
+            _ => unreachable!(),
+        };
+        assert!(
+            min_r <= ring_tip_r + 0.35,
+            "Monolithic printed housing STL dropped internal ring teeth! min_r={min_r:.2} vs ring_tip_r={ring_tip_r:.2}"
+        );
+        let mono_steps = collect_step_entries(&mono, &mono_asm).expect("monolithic STEPs");
+        let (_, mono_barrel_step) = mono_steps
+            .iter()
+            .find(|(n, _)| n == "motor_housing_barrel.step")
+            .unwrap();
+        assert_valid_step_ap214(mono_barrel_step, "monolithic motor_housing_barrel.step");
+        assert_step_manifold_half_edges(mono_barrel_step, "monolithic motor_housing_barrel.step");
+        assert!(
+            mono_barrel_step.contains("RingGearInsert"),
+            "Monolithic housing STEP must include embedded internal ring gear teeth solid"
+        );
+
+        // 3. SVG shop drawing accuracy on sub-20 mm gear (scaled compact Qdd24R6 sun OD < 20 mm),
+        //    printed notes, and standalone Disc B SVG
+        let mut small_hyb = hyb.clone();
+        small_hyb.scale_to_outer_diameter(58.0);
+        let small_asm = build_assembly(&small_hyb, false);
+        let small_svgs = collect_svg_drawing_entries(&small_hyb, &small_asm);
+        let (_, sun_svg) = small_svgs
+            .iter()
+            .find(|(n, _)| n == "sun_gear.svg")
+            .unwrap();
+        let expected_sun_od = small_asm
+            .parts
+            .iter()
+            .find(|p| p.role == crate::geometry::PartRole::SunGear)
+            .unwrap()
+            .mesh
+            .positions
+            .iter()
+            .map(|p| p[0].hypot(p[1]))
+            .fold(0.0_f32, f32::max)
+            * 2.0;
+        assert!(
+            expected_sun_od < 20.0 && sun_svg.contains(&format!("Ø{expected_sun_od:.2}")),
+            "Sub-20mm compact sun gear SVG must report exact Ø{expected_sun_od:.2}"
+        );
+        let hyb_svgs = collect_svg_drawing_entries(&hyb, &hyb_asm);
+        let (_, printed_endbell_svg) = hyb_svgs
+            .iter()
+            .find(|(n, _)| n == "rear_endbell.svg")
+            .unwrap();
+        assert!(
+            printed_endbell_svg.contains("PRINT &amp; POST-PROCESS NOTES")
+                && !printed_endbell_svg.contains("0.015 mm"),
+            "3D-printed rear_endbell.svg must use additive tolerances, not CNC 0.015 mm GD&T"
+        );
+        let mut thin_cyc = DesignPreset::Qdd36C15.build();
+        if let crate::design::GearboxSpec::Cycloidal(ref mut c) = thin_cyc.gearbox {
+            c.disc_thickness_mm = 2.5;
+        }
+        let thin_asm = build_assembly(&thin_cyc, false);
+        let thin_svgs = collect_svg_drawing_entries(&thin_cyc, &thin_asm);
+        let (_, disc_svg) = thin_svgs
+            .iter()
+            .find(|(n, _)| n == "planet_gear.svg")
+            .unwrap();
+        assert!(
+            disc_svg.contains("2.50 mm") && disc_svg.contains("(QTY: 1)"),
+            "2.5 mm cycloidal disc A SVG must label 2.50 mm and QTY: 1 when Disc B has its own drawing"
+        );
+        assert!(
+            thin_svgs
+                .iter()
+                .any(|(n, svg)| n == "planet_gear_2.svg" && svg.contains("(QTY: 1)")),
+            "Dual-disc cycloidal SVG pack must include standalone planet_gear_2.svg (Disc B) with QTY: 1"
+        );
+
+        // 4. ISO 286 hole tolerance classes (no shaft class `m6` stamped as a hole tolerance!)
+        let tol_csv = format_tolerances_csv(&hyb);
+        assert!(
+            !tol_csv.contains(",m6,+4,+12,"),
+            "Dowel hole must use hole class (K7/M7), not shaft m6"
+        );
+        assert!(tol_csv.contains(",K7,") && tol_csv.contains(",M7,"));
+
+        // 5. Legacy unversioned .steps.json backward compatibility + versioned envelope + sanitization
+        let versioned = serialize_project_json_bytes(&hyb).unwrap();
+        let v_str = String::from_utf8(versioned.clone()).unwrap();
+        assert!(v_str.contains("\"schema_version\": 1"));
+        assert_eq!(parse_project_json_bytes(&versioned).unwrap(), hyb);
+
+        // Unversioned raw ActuatorDesign JSON must still load cleanly
+        let legacy_bytes = serde_json::to_vec(&hyb).unwrap();
+        assert_eq!(parse_project_json_bytes(&legacy_bytes).unwrap(), hyb);
+
+        // NaN/out-of-bounds values in JSON are sanitized cleanly on load
+        let mut corrupt = hyb.clone();
+        corrupt.motor.bus_voltage_v = 9999.0;
+        let corrupt_bytes = serde_json::to_vec(&corrupt).unwrap();
+        let cleaned = parse_project_json_bytes(&corrupt_bytes).unwrap();
+        assert!(cleaned.motor.bus_voltage_v <= 120.0);
     }
 }
