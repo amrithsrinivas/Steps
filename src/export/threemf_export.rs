@@ -8,7 +8,7 @@ use threemf::model::{
 
 use crate::design::ActuatorDesign;
 use crate::geometry::{GeneratedAssembly, PartRole, TriMesh};
-use crate::sim::solve_planetary_kinematics;
+use crate::sim::{OrbitingElementPose, solve_assembly_kinematics};
 
 fn to_3mf_mesh(mesh: &TriMesh) -> Mesh {
     let vertex = mesh
@@ -35,6 +35,24 @@ fn to_3mf_mesh(mesh: &TriMesh) -> Mesh {
     }
 }
 
+fn pose_to_3mf_matrix(p: &OrbitingElementPose) -> [f64; 12] {
+    let (s, c) = p.world_spin_rad.sin_cos();
+    [
+        c as f64,
+        s as f64,
+        0.0,
+        -s as f64,
+        c as f64,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        p.x_mm as f64,
+        p.y_mm as f64,
+        0.0,
+    ]
+}
+
 /// Encode the full actuator assembly as an in-memory multi-object 3MF file (millimeters, Z-up).
 pub fn export_assembly_3mf_bytes(
     design: &ActuatorDesign,
@@ -44,7 +62,7 @@ pub fn export_assembly_3mf_bytes(
     let mut items = Vec::new();
     let mut base_entries = Vec::new();
 
-    let pose = solve_planetary_kinematics(design, 0.0);
+    let pose = solve_assembly_kinematics(design, 0.0);
 
     for (idx, part) in asm.parts.iter().enumerate() {
         let obj_id = idx + 2; // id=1 reserved for basematerials resource
@@ -64,18 +82,20 @@ pub fn export_assembly_3mf_bytes(
         });
 
         if part.role == PartRole::PlanetGear {
-            for p in &pose.planets {
-                let (s, c) = p.world_spin_rad.sin_cos();
-                let transform = [
-                    c as f64, s as f64, 0.0,
-                    -s as f64, c as f64, 0.0,
-                    0.0, 0.0, 1.0,
-                    p.x_mm as f64, p.y_mm as f64, 0.0,
-                ];
+            if part.submeshes.is_empty() {
+                for p in &pose.orbiting_elements {
+                    items.push(Item {
+                        objectid: obj_id,
+                        transform: Some(pose_to_3mf_matrix(p)),
+                        partnumber: Some(format!("element_{}", p.index + 1)),
+                    });
+                }
+            } else {
+                let xf = pose.orbiting_elements.first().map(pose_to_3mf_matrix);
                 items.push(Item {
                     objectid: obj_id,
-                    transform: Some(transform),
-                    partnumber: Some(format!("planet_{}", p.index + 1)),
+                    transform: xf,
+                    partnumber: Some("element_1".to_string()),
                 });
             }
         } else {
@@ -89,7 +109,7 @@ pub fn export_assembly_3mf_bytes(
 
     let mut next_id = asm.parts.len() + 2;
     for part in &asm.parts {
-        for sub in &part.submeshes {
+        for (s_idx, sub) in part.submeshes.iter().enumerate() {
             let p_idx = base_entries.len();
             base_entries.push(Base {
                 name: format!("{} — {}", part.name, sub.label),
@@ -104,9 +124,16 @@ pub fn export_assembly_3mf_bytes(
                 mesh: Some(to_3mf_mesh(&sub.mesh)),
                 components: None,
             });
+            let transform = if part.role == PartRole::PlanetGear {
+                pose.orbiting_elements
+                    .get(s_idx + 1)
+                    .map(pose_to_3mf_matrix)
+            } else {
+                None
+            };
             items.push(Item {
                 objectid: next_id,
-                transform: None,
+                transform,
                 partnumber: Some(format!("{}_{}", part.role.file_stem(), next_id)),
             });
             next_id += 1;

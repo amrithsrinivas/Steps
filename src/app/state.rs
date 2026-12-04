@@ -4,12 +4,12 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 
 use crate::design::{
-    ActuatorDesign, DerivedDimensions, DesignPreset, ValidationReport, validate_design,
+    ActuatorDesign, DerivedDimensions, DesignPreset, GearboxSpec, ValidationReport, validate_design,
 };
 use crate::geometry::PartRole;
 use crate::sim::{
-    PerformanceSummary, PlanetaryPose, TestbenchState, analyze_performance,
-    solve_planetary_kinematics,
+    AssemblyPose, PerformanceSummary, TestbenchState, analyze_performance,
+    motor_angle_for_output_angle, solve_assembly_kinematics,
 };
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1480.0;
@@ -67,10 +67,10 @@ pub struct ResetTransition {
     pub start_current_a: f32,
     pub start_torque_nm: f32,
     pub start_temp_c: f32,
-    pub start_sun_wrapped: f32,
-    pub start_carrier_wrapped: f32,
+    pub start_input_wrapped: f32,
+    pub start_output_wrapped: f32,
     pub start_rotor_wrapped: f32,
-    pub start_planet_spin_deltas: Vec<f32>,
+    pub start_element_spin_deltas: Vec<f32>,
     pub start_vis_mag: f32,
     pub target_vis_mag: f32,
     pub start_vis_elec: f32,
@@ -84,28 +84,45 @@ impl ResetTransition {
         u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
     }
 
-    pub fn sample_pose(&self, design: &ActuatorDesign) -> PlanetaryPose {
+    pub fn sample_pose(&self, design: &ActuatorDesign) -> AssemblyPose {
         let remain = 1.0 - self.ease();
         if self.exact_kinematic {
             let out_ang = self.start_output_angle_rad * remain;
-            solve_planetary_kinematics(design, out_ang * design.gearbox.gear_ratio())
+            solve_assembly_kinematics(design, motor_angle_for_output_angle(design, out_ang))
         } else {
-            let mut pose = solve_planetary_kinematics(design, 0.0);
-            let carrier_angle = self.start_carrier_wrapped * remain;
-            let orbit_r = design.gearbox.carrier_orbit_radius_mm();
-            let n_p = design.gearbox.num_planets.max(1);
-            for (k, planet) in pose.planets.iter_mut().enumerate() {
-                let phi_k = std::f32::consts::TAU * (k as f32) / (n_p as f32);
-                let orbit_angle = carrier_angle + phi_k;
-                planet.orbit_angle_rad = orbit_angle;
-                planet.x_mm = orbit_r * orbit_angle.cos();
-                planet.y_mm = orbit_r * orbit_angle.sin();
-                if let Some(&delta) = self.start_planet_spin_deltas.get(k) {
-                    planet.world_spin_rad += delta * remain;
+            let mut pose = solve_assembly_kinematics(design, 0.0);
+            let output_angle = self.start_output_wrapped * remain;
+            let input_angle = self.start_input_wrapped * remain;
+            match &design.gearbox {
+                GearboxSpec::Planetary(g) => {
+                    let orbit_r = g.carrier_orbit_radius_mm();
+                    let n_p = g.num_planets.max(1);
+                    for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
+                        let phi_k = std::f32::consts::TAU * (k as f32) / (n_p as f32);
+                        let orbit_angle = output_angle + phi_k;
+                        elem.orbit_angle_rad = orbit_angle;
+                        elem.x_mm = orbit_r * orbit_angle.cos();
+                        elem.y_mm = orbit_r * orbit_angle.sin();
+                        if let Some(&delta) = self.start_element_spin_deltas.get(k) {
+                            elem.world_spin_rad += delta * remain;
+                        }
+                    }
+                }
+                GearboxSpec::Cycloidal(c) => {
+                    let e = c.eccentricity_mm;
+                    for (k, elem) in pose.orbiting_elements.iter_mut().enumerate() {
+                        let ecc_ang = input_angle + (k as f32) * std::f32::consts::PI;
+                        elem.orbit_angle_rad = ecc_ang;
+                        elem.x_mm = e * ecc_ang.cos();
+                        elem.y_mm = e * ecc_ang.sin();
+                        if let Some(&delta) = self.start_element_spin_deltas.get(k) {
+                            elem.world_spin_rad += delta * remain;
+                        }
+                    }
                 }
             }
-            pose.sun_angle_rad = self.start_sun_wrapped * remain;
-            pose.carrier_angle_rad = carrier_angle;
+            pose.input_angle_rad = input_angle;
+            pose.output_angle_rad = output_angle;
             pose.rotor_angle_rad = self.start_rotor_wrapped * remain;
             pose
         }
@@ -129,7 +146,6 @@ pub struct StudioState {
     pub cutaway: bool,
     pub xray_housing: bool,
     pub show_grid: bool,
-    pub realistic_textures: bool,
     pub hidden_parts: HashSet<PartRole>,
     pub mesh_dirty: bool,
     pub design_rev: u64,
@@ -163,7 +179,6 @@ impl Default for StudioState {
             cutaway: true,
             xray_housing: false,
             show_grid: true,
-            realistic_textures: true,
             hidden_parts: HashSet::new(),
             mesh_dirty: true,
             design_rev: 1,
@@ -204,16 +219,16 @@ impl StudioState {
 
     pub fn begin_smooth_reset(&mut self) {
         let pose_now = self.testbench.current_kinematic_pose(&self.design);
-        let pose_zero = solve_planetary_kinematics(&self.design, 0.0);
+        let pose_zero = solve_assembly_kinematics(&self.design, 0.0);
 
         let exact_kinematic = self.testbench.output_angle_rad.abs() <= std::f32::consts::TAU * 1.15;
-        let start_sun_wrapped = wrap_signed_angle(pose_now.sun_angle_rad);
-        let start_carrier_wrapped = wrap_signed_angle(pose_now.carrier_angle_rad);
+        let start_input_wrapped = wrap_signed_angle(pose_now.input_angle_rad);
+        let start_output_wrapped = wrap_signed_angle(pose_now.output_angle_rad);
         let start_rotor_wrapped = wrap_signed_angle(pose_now.rotor_angle_rad);
-        let start_planet_spin_deltas: Vec<f32> = pose_now
-            .planets
+        let start_element_spin_deltas: Vec<f32> = pose_now
+            .orbiting_elements
             .iter()
-            .zip(pose_zero.planets.iter())
+            .zip(pose_zero.orbiting_elements.iter())
             .map(|(now, zero)| wrap_signed_angle(now.world_spin_rad - zero.world_spin_rad))
             .collect();
 
@@ -229,9 +244,9 @@ impl StudioState {
                 .abs()
                 .max((target_vis_mag - start_vis_mag).abs())
         } else {
-            start_carrier_wrapped
+            start_output_wrapped
                 .abs()
-                .max(start_sun_wrapped.abs())
+                .max(start_input_wrapped.abs())
                 .max(start_rotor_wrapped.abs())
                 .max((target_vis_mag - start_vis_mag).abs())
         };
@@ -259,16 +274,16 @@ impl StudioState {
             start_output_angle_rad: if exact_kinematic {
                 self.testbench.output_angle_rad
             } else {
-                start_carrier_wrapped
+                start_output_wrapped
             },
             start_output_vel_rad_s: self.testbench.output_vel_rad_s,
             start_current_a: self.testbench.current_a,
             start_torque_nm: self.testbench.output_torque_nm,
             start_temp_c: self.testbench.winding_temp_c,
-            start_sun_wrapped,
-            start_carrier_wrapped,
+            start_input_wrapped,
+            start_output_wrapped,
             start_rotor_wrapped,
-            start_planet_spin_deltas,
+            start_element_spin_deltas,
             start_vis_mag,
             target_vis_mag,
             start_vis_elec,
@@ -331,14 +346,13 @@ pub fn compute_assembly_bounds_from_dims(
     dims: &DerivedDimensions,
     explode_factor: f32,
 ) -> AssemblyBoundsM {
-    let g = &design.gearbox;
     let m = &design.motor;
     let h = &design.housing;
 
     let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
-    let z_gear_top = g.face_width_mm.max(2.0);
+    let z_gear_top = design.gearbox.face_width_total_mm();
     let z_carrier_top = z_gear_top + h.axial_clearance_mm + h.flange_thickness_mm + 5.5;
-    let z_motor_bot = -h.axial_clearance_mm - (m.stator_height_mm + 4.0);
+    let z_motor_bot = -h.axial_clearance_mm - m.rotor_bell_height_mm();
     let z_endbell_bot =
         z_motor_bot - h.axial_clearance_mm - 1.6 - driver_bay_mm - h.flange_thickness_mm - 2.5;
 
@@ -488,35 +502,58 @@ mod tests {
 
     #[test]
     fn smooth_reset_transition_continuous_at_start_and_zero_at_end() {
-        for out_angle in [1.1_f32, 19.7_f32] {
-            let mut studio = StudioState::default();
-            studio.testbench.output_angle_rad = out_angle;
-            studio.testbench.current_a = 12.0;
-            studio.visual_magnet_angle = 0.85;
-            studio.visual_elec_phase = 1.9;
+        for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd36C15] {
+            for out_angle in [1.1_f32, 19.7_f32] {
+                let mut studio = StudioState::default();
+                studio.load_design(preset.build(), Some(preset));
+                studio.testbench.output_angle_rad = out_angle;
+                studio.testbench.current_a = 12.0;
+                studio.visual_magnet_angle = 0.85;
+                studio.visual_elec_phase = 1.9;
 
-            let pose_now = studio.testbench.current_kinematic_pose(&studio.design);
-            let pose_zero = solve_planetary_kinematics(&studio.design, 0.0);
+                let pose_now = studio.testbench.current_kinematic_pose(&studio.design);
+                let pose_zero = solve_assembly_kinematics(&studio.design, 0.0);
 
-            studio.begin_smooth_reset();
-            let mut tr = studio.reset_transition.clone().expect("reset transition");
+                studio.begin_smooth_reset();
+                let mut tr = studio.reset_transition.clone().expect("reset transition");
 
-            let start_pose = tr.sample_pose(&studio.design);
-            assert!(angle_diff_mod_tau(start_pose.carrier_angle_rad, pose_now.carrier_angle_rad) < 1e-4);
-            assert!(angle_diff_mod_tau(start_pose.sun_angle_rad, pose_now.sun_angle_rad) < 1e-4);
-            assert!(angle_diff_mod_tau(start_pose.rotor_angle_rad, pose_now.rotor_angle_rad) < 1e-4);
-            for (a, b) in start_pose.planets.iter().zip(pose_now.planets.iter()) {
-                assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
-                assert!((a.x_mm - b.x_mm).abs() < 1e-3);
-                assert!((a.y_mm - b.y_mm).abs() < 1e-3);
-            }
+                let start_pose = tr.sample_pose(&studio.design);
+                assert!(
+                    angle_diff_mod_tau(start_pose.output_angle_rad, pose_now.output_angle_rad)
+                        < 1e-4
+                );
+                assert!(
+                    angle_diff_mod_tau(start_pose.input_angle_rad, pose_now.input_angle_rad) < 1e-4
+                );
+                assert!(
+                    angle_diff_mod_tau(start_pose.rotor_angle_rad, pose_now.rotor_angle_rad) < 1e-4
+                );
+                for (a, b) in start_pose
+                    .orbiting_elements
+                    .iter()
+                    .zip(pose_now.orbiting_elements.iter())
+                {
+                    assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
+                    assert!((a.x_mm - b.x_mm).abs() < 1e-3);
+                    assert!((a.y_mm - b.y_mm).abs() < 1e-3);
+                }
 
-            tr.elapsed_s = tr.duration_s;
-            let end_pose = tr.sample_pose(&studio.design);
-            assert!(angle_diff_mod_tau(end_pose.carrier_angle_rad, pose_zero.carrier_angle_rad) < 1e-4);
-            assert!(angle_diff_mod_tau(end_pose.sun_angle_rad, pose_zero.sun_angle_rad) < 1e-4);
-            for (a, b) in end_pose.planets.iter().zip(pose_zero.planets.iter()) {
-                assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
+                tr.elapsed_s = tr.duration_s;
+                let end_pose = tr.sample_pose(&studio.design);
+                assert!(
+                    angle_diff_mod_tau(end_pose.output_angle_rad, pose_zero.output_angle_rad)
+                        < 1e-4
+                );
+                assert!(
+                    angle_diff_mod_tau(end_pose.input_angle_rad, pose_zero.input_angle_rad) < 1e-4
+                );
+                for (a, b) in end_pose
+                    .orbiting_elements
+                    .iter()
+                    .zip(pose_zero.orbiting_elements.iter())
+                {
+                    assert!(angle_diff_mod_tau(a.world_spin_rad, b.world_spin_rad) < 1e-4);
+                }
             }
         }
     }

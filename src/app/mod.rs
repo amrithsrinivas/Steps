@@ -7,14 +7,12 @@ pub mod viewport;
 pub mod widgets;
 
 use bevy::asset::AssetMetaCheck;
-use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResizeConstraints};
 use bevy::winit::WinitSettings;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiStartupSet};
 
 use io::IoChannel;
-use material::{ActuatorMaterial, SURFACE_SHADER_HANDLE};
 use state::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, StudioState,
     UiViewportRect,
@@ -36,16 +34,6 @@ fn configure_egui_theme_startup(
     Ok(())
 }
 
-fn register_embedded_shaders(mut shaders: ResMut<Assets<Shader>>) {
-    let _ = shaders.insert(
-        &SURFACE_SHADER_HANDLE,
-        Shader::from_wgsl(
-            include_str!("surface_shader.wgsl"),
-            "app/surface_shader.wgsl",
-        ),
-    );
-}
-
 pub fn run() {
     App::new()
         // Warm Chalk #F4F3EE background matching the Teenage Engineering instrument canvas
@@ -62,7 +50,7 @@ pub fn run() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "STEPS — Actuator Design Studio".to_string(),
+                        title: "STEPS: The Actuator Design Studio".to_string(),
                         resolution: (DEFAULT_WINDOW_WIDTH as u32, DEFAULT_WINDOW_HEIGHT as u32)
                             .into(),
                         resize_constraints: WindowResizeConstraints {
@@ -76,16 +64,12 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(MaterialPlugin::<ActuatorMaterial>::default())
         .add_plugins(EguiPlugin::default())
+        .add_systems(Startup, setup_scene.before(EguiStartupSet::InitContexts))
         .add_systems(
             Startup,
-            (
-                register_embedded_shaders,
-                setup_scene.before(EguiStartupSet::InitContexts),
-            ),
+            configure_egui_theme_startup.after(EguiStartupSet::InitContexts),
         )
-        .add_systems(Startup, configure_egui_theme_startup.after(EguiStartupSet::InitContexts))
         .add_systems(EguiPrimaryContextPass, studio_ui_system)
         .add_systems(
             Update,

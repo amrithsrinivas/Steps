@@ -7,7 +7,10 @@ use bevy_egui::{EguiContexts, egui};
 use egui::{Color32, CornerRadius, LayerId, RichText, Stroke, Ui, UiBuilder, Vec2};
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 
-use crate::design::{BuildStyle, DesignPreset, IssueSeverity, MaterialPreset};
+use crate::design::{
+    BuildStyle, DesignPreset, GearboxKind, GearboxSpec, IssueSeverity, MaterialPreset, StatorKind,
+    StatorTopology,
+};
 use crate::geometry::PartRole;
 use crate::sim::{SimSample, TestbenchMode};
 
@@ -91,7 +94,7 @@ pub fn studio_ui_system(
             }
             IoEvent::LoadedDesign { design, source } => {
                 studio.export_in_flight = false;
-                studio.load_design(design, None);
+                studio.load_design(*design, None);
                 studio.status_banner = Some((format!("Loaded {source}"), false));
             }
             IoEvent::Done { message, is_error } => {
@@ -269,17 +272,6 @@ pub fn studio_ui_system(
                 if key_button(ui, "GRID", grid_tone, Vec2::new(48.0, 28.0)).clicked() {
                     studio.show_grid = !studio.show_grid;
                 }
-                let pbr_tone = if studio.realistic_textures {
-                    ButtonTone::SelectedDark
-                } else {
-                    ButtonTone::Neutral
-                };
-                if key_button(ui, "PBR", pbr_tone, Vec2::new(44.0, 28.0))
-                    .on_hover_text("Toggle procedural machined surface textures & studio reflections")
-                    .clicked()
-                {
-                    studio.realistic_textures = !studio.realistic_textures;
-                }
 
                 if let Ok((_, mut rig)) = cam_q.single_mut() {
                     ui.add_space(4.0);
@@ -362,7 +354,10 @@ pub fn studio_ui_system(
             });
             ui.add_space(4.0);
 
-            match studio.left_tab {
+            egui::ScrollArea::vertical()
+                .id_salt("left_faceplate_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| match studio.left_tab {
                 LeftTab::Config => {
                     section_header(ui, "CONFIGURATION");
                     ui.horizontal(|ui| {
@@ -387,6 +382,50 @@ pub fn studio_ui_system(
                     design_changed |= render_readiness_card(ui, &mut studio);
 
                     section_header(ui, "GEOMETRY & SCALE");
+                    let gb_kind = studio.design.gearbox.kind();
+                    let gb_btn_w = ((ui.available_width() - 4.0) * 0.5).floor().max(80.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for kind in GearboxKind::ALL {
+                            let tone = if gb_kind == kind {
+                                ButtonTone::SelectedDark
+                            } else {
+                                ButtonTone::Neutral
+                            };
+                            if key_button(ui, kind.short_tag(), tone, Vec2::new(gb_btn_w, 24.0))
+                                .clicked()
+                                && gb_kind != kind
+                            {
+                                studio.design.set_gearbox_kind(kind);
+                                design_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(3.0);
+
+                    let curr_stator = studio.design.motor.stator_topology.kind();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Stator")
+                                .font(font_sans_medium(12.0))
+                                .color(palette::CARBON_TEXT),
+                        );
+                        egui::ComboBox::from_id_salt("cfg_stator_combo")
+                            .width(ui.available_width())
+                            .selected_text(curr_stator.label())
+                            .show_ui(ui, |ui| {
+                                for sk in StatorKind::ALL {
+                                    if ui.selectable_label(curr_stator == sk, sk.label()).clicked()
+                                        && curr_stator != sk
+                                    {
+                                        studio.design.set_stator_kind(sk);
+                                        design_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(3.0);
+
                     let mut od_mm = studio.validation.dims.housing_od_mm;
                     if param_control(ui, "Outer Diameter", &mut od_mm, 58.0..=145.0, 2.0, "mm", 1) {
                         studio.design.scale_to_outer_diameter(od_mm);
@@ -404,15 +443,23 @@ pub fn studio_ui_system(
                     );
                     ui.add_space(4.0);
 
+                    let red_title = match studio.design.gearbox.kind() {
+                        GearboxKind::Planetary => "Gear Reduction (Planetary)",
+                        GearboxKind::Cycloidal => "Gear Reduction (Cycloidal)",
+                    };
                     ui.label(
-                        RichText::new("Gear Reduction (Planetary)")
+                        RichText::new(red_title)
                             .font(font_sans_medium(12.0))
                             .color(palette::CARBON_TEXT),
                     );
                     let curr_ratio = studio.design.gearbox.gear_ratio().round() as u32;
+                    let ratio_steps: &[u32] = match studio.design.gearbox.kind() {
+                        GearboxKind::Planetary => &[5, 6, 7, 8, 9, 10],
+                        GearboxKind::Cycloidal => &[9, 13, 15, 19, 23, 29],
+                    };
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                        for r in [5_u32, 6, 7, 8, 9, 10] {
+                        for &r in ratio_steps {
                             let tone = if curr_ratio == r {
                                 ButtonTone::SelectedDark
                             } else {
@@ -426,16 +473,20 @@ pub fn studio_ui_system(
                             }
                         }
                     });
-                    ui.label(
-                        RichText::new(format!(
+                    let gb_readout = match &studio.design.gearbox {
+                        GearboxSpec::Planetary(g) => format!(
                             "Teeth Zs/Zp/Zr: {}/{}/{}  ({} planets)",
-                            studio.design.gearbox.sun_teeth,
-                            studio.design.gearbox.planet_teeth,
-                            studio.design.gearbox.ring_teeth,
-                            studio.design.gearbox.num_planets
-                        ))
-                        .font(font_mono_regular(10.5))
-                        .color(palette::GRAPHITE_TEXT),
+                            g.sun_teeth, g.planet_teeth, g.ring_teeth, g.num_planets
+                        ),
+                        GearboxSpec::Cycloidal(c) => format!(
+                            "Lobes/Pins: {}/{}  ({} disc, e={:.2} mm)",
+                            c.num_lobes, c.pin_count, c.disc_count, c.eccentricity_mm
+                        ),
+                    };
+                    ui.label(
+                        RichText::new(gb_readout)
+                            .font(font_mono_regular(10.5))
+                            .color(palette::GRAPHITE_TEXT),
                     );
 
                     section_header(ui, "POWER & MATERIALS");
@@ -518,95 +569,318 @@ pub fn studio_ui_system(
                 LeftTab::Advanced => {
                     design_changed |= render_readiness_card(ui, &mut studio);
 
-                    let teeth_sum = format!(
-                        "{}/{}/{} · {}p",
-                        studio.design.gearbox.sun_teeth,
-                        studio.design.gearbox.planet_teeth,
-                        studio.design.gearbox.ring_teeth,
-                        studio.design.gearbox.num_planets
-                    );
-                    if collapsible_section_header(
-                        ui,
-                        "adv_teeth",
-                        "GEARBOX TEETH",
-                        &teeth_sum,
-                        &mut studio.advanced_open.teeth,
-                    ) {
-                        let g = &mut studio.design.gearbox;
-                        design_changed |=
-                            int_stepper(ui, "Sun Teeth (Z_s)", &mut g.sun_teeth, 10..=32);
-                        design_changed |=
-                            int_stepper(ui, "Planet Teeth (Z_p)", &mut g.planet_teeth, 16..=72);
-                        design_changed |= ui
-                            .checkbox(&mut g.auto_sync_ring_teeth, "Auto-sync Ring Z_r = Z_s + 2 Z_p")
-                            .changed();
-                        if !g.auto_sync_ring_teeth {
-                            design_changed |=
-                                int_stepper(ui, "Ring Teeth (Z_r)", &mut g.ring_teeth, 48..=160);
-                        }
-                        design_changed |=
-                            int_stepper(ui, "Planet Count (N_p)", &mut g.num_planets, 2..=6);
-                    }
+                    let mut gb_kind_adv = studio.design.gearbox.kind();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Gearbox")
+                                .font(font_sans_medium(12.0))
+                                .color(palette::CARBON_TEXT),
+                        );
+                        egui::ComboBox::from_id_salt("adv_gb_kind_combo")
+                            .width(ui.available_width())
+                            .selected_text(gb_kind_adv.label())
+                            .show_ui(ui, |ui| {
+                                for k in GearboxKind::ALL {
+                                    if ui.selectable_label(gb_kind_adv == k, k.label()).clicked()
+                                        && gb_kind_adv != k
+                                    {
+                                        gb_kind_adv = k;
+                                        studio.design.set_gearbox_kind(k);
+                                        design_changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(2.0);
 
-                    let prof_sum = format!(
-                        "{:.2}m · {:.0}mm · {:.0}°",
-                        studio.design.gearbox.module_mm,
-                        studio.design.gearbox.face_width_mm,
-                        studio.design.gearbox.helix_angle_deg
-                    );
-                    if collapsible_section_header(
-                        ui,
-                        "adv_profile",
-                        "TOOTH PROFILE",
-                        &prof_sum,
-                        &mut studio.advanced_open.profile,
-                    ) {
-                        let g = &mut studio.design.gearbox;
-                        design_changed |=
-                            param_control(ui, "Module", &mut g.module_mm, 0.4..=1.8, 0.05, "mm", 2);
-                        design_changed |= param_control(
-                            ui,
-                            "Face Width",
-                            &mut g.face_width_mm,
-                            4.0..=28.0,
-                            0.5,
-                            "mm",
-                            1,
-                        );
-                        design_changed |= param_control(
-                            ui,
-                            "Helix Angle",
-                            &mut g.helix_angle_deg,
-                            0.0..=22.0,
-                            1.0,
-                            "deg",
-                            1,
-                        );
-                        design_changed |= param_control(
-                            ui,
-                            "Backlash",
-                            &mut g.backlash_mm,
-                            0.0..=0.25,
-                            0.01,
-                            "mm",
-                            2,
-                        );
+                    let mut sync_cycloidal_bcd: Option<f32> = None;
+                    let studio_ref = &mut *studio;
+                    match &mut studio_ref.design.gearbox {
+                        GearboxSpec::Planetary(g) => {
+                            let teeth_sum = format!(
+                                "{}/{}/{} · {}p",
+                                g.sun_teeth, g.planet_teeth, g.ring_teeth, g.num_planets
+                            );
+                            if collapsible_section_header(
+                                ui,
+                                "adv_teeth",
+                                "GEARBOX TEETH",
+                                &teeth_sum,
+                                &mut studio_ref.advanced_open.teeth,
+                            ) {
+                                design_changed |=
+                                    int_stepper(ui, "Sun Teeth (Z_s)", &mut g.sun_teeth, 10..=32);
+                                design_changed |=
+                                    int_stepper(ui, "Planet Teeth (Z_p)", &mut g.planet_teeth, 16..=72);
+                                design_changed |= ui
+                                    .checkbox(
+                                        &mut g.auto_sync_ring_teeth,
+                                        "Auto-sync Ring Z_r = Z_s + 2 Z_p",
+                                    )
+                                    .changed();
+                                if !g.auto_sync_ring_teeth {
+                                    design_changed |=
+                                        int_stepper(ui, "Ring Teeth (Z_r)", &mut g.ring_teeth, 48..=160);
+                                }
+                                design_changed |=
+                                    int_stepper(ui, "Planet Count (N_p)", &mut g.num_planets, 2..=6);
+                            }
+
+                            let prof_sum = format!(
+                                "{:.2}m · {:.0}mm · {:.0}°",
+                                g.module_mm, g.face_width_mm, g.helix_angle_deg
+                            );
+                            if collapsible_section_header(
+                                ui,
+                                "adv_profile",
+                                "TOOTH PROFILE",
+                                &prof_sum,
+                                &mut studio_ref.advanced_open.profile,
+                            ) {
+                                design_changed |= param_control(
+                                    ui,
+                                    "Module",
+                                    &mut g.module_mm,
+                                    0.4..=1.8,
+                                    0.05,
+                                    "mm",
+                                    2,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Face Width",
+                                    &mut g.face_width_mm,
+                                    4.0..=28.0,
+                                    0.5,
+                                    "mm",
+                                    1,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Helix Angle",
+                                    &mut g.helix_angle_deg,
+                                    0.0..=22.0,
+                                    1.0,
+                                    "deg",
+                                    1,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Backlash",
+                                    &mut g.backlash_mm,
+                                    0.0..=0.25,
+                                    0.01,
+                                    "mm",
+                                    2,
+                                );
+                            }
+                        }
+                        GearboxSpec::Cycloidal(c) => {
+                            let cyc_sum = format!(
+                                "{}L/{}P · {}d · {:.2}e",
+                                c.num_lobes, c.pin_count, c.disc_count, c.eccentricity_mm
+                            );
+                            if collapsible_section_header(
+                                ui,
+                                "adv_teeth",
+                                "CYCLOIDAL STAGE",
+                                &cyc_sum,
+                                &mut studio_ref.advanced_open.teeth,
+                            ) {
+                                design_changed |=
+                                    int_stepper(ui, "Cycloid Lobes (N)", &mut c.num_lobes, 6..=36);
+                                design_changed |= ui
+                                    .checkbox(&mut c.auto_sync_pins, "Auto-sync Ring Pins = N + 1")
+                                    .changed();
+                                if !c.auto_sync_pins {
+                                    design_changed |=
+                                        int_stepper(ui, "Ring Pins", &mut c.pin_count, 7..=40);
+                                }
+                                design_changed |=
+                                    int_stepper(ui, "Balanced Discs", &mut c.disc_count, 1..=2);
+                                design_changed |=
+                                    int_stepper(ui, "Output Pins", &mut c.output_pin_count, 4..=10);
+                            }
+
+                            let cyc_prof_sum = format!(
+                                "Rp{:.0} · r{:.1} · e{:.2}",
+                                c.pin_circle_radius_mm, c.roller_radius_mm, c.eccentricity_mm
+                            );
+                            if collapsible_section_header(
+                                ui,
+                                "adv_profile",
+                                "CYCLOID PROFILE",
+                                &cyc_prof_sum,
+                                &mut studio_ref.advanced_open.profile,
+                            ) {
+                                design_changed |= param_control(
+                                    ui,
+                                    "Pin Circle R_p",
+                                    &mut c.pin_circle_radius_mm,
+                                    22.0..=68.0,
+                                    0.5,
+                                    "mm",
+                                    1,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Roller Radius",
+                                    &mut c.roller_radius_mm,
+                                    1.0..=3.8,
+                                    0.1,
+                                    "mm",
+                                    2,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Eccentricity",
+                                    &mut c.eccentricity_mm,
+                                    0.4..=3.0,
+                                    0.05,
+                                    "mm",
+                                    2,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Disc Thickness",
+                                    &mut c.disc_thickness_mm,
+                                    2.8..=12.0,
+                                    0.5,
+                                    "mm",
+                                    1,
+                                );
+                                if param_control(
+                                    ui,
+                                    "Output BCD",
+                                    &mut c.output_pin_circle_mm,
+                                    22.0..=78.0,
+                                    1.0,
+                                    "mm",
+                                    1,
+                                ) {
+                                    sync_cycloidal_bcd = Some(c.output_pin_circle_mm);
+                                    design_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(bcd) = sync_cycloidal_bcd {
+                        studio.design.housing.output_bolt_circle_mm = bcd;
                     }
 
                     let motor_sum = format!(
-                        "{:.0}/{:.0}A · {:.2}Ω",
+                        "{} · {:.0}/{:.0}A",
+                        studio.design.motor.stator_topology.kind().short_tag(),
                         studio.design.motor.cont_current_a,
                         studio.design.motor.peak_current_a,
-                        studio.design.motor.phase_resistance_ohm
                     );
                     if collapsible_section_header(
                         ui,
                         "adv_motor",
-                        "MOTOR LIMITS",
+                        "STATOR & MOTOR",
                         &motor_sum,
                         &mut studio.advanced_open.motor,
                     ) {
+                        let sk_now = studio.design.motor.stator_topology.kind();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Winding")
+                                    .font(font_sans_medium(12.0))
+                                    .color(palette::CARBON_TEXT),
+                            );
+                            egui::ComboBox::from_id_salt("adv_stator_combo")
+                                .width(ui.available_width())
+                                .selected_text(sk_now.label())
+                                .show_ui(ui, |ui| {
+                                    for sk in StatorKind::ALL {
+                                        if ui.selectable_label(sk_now == sk, sk.label()).clicked()
+                                            && sk_now != sk
+                                        {
+                                            studio.design.set_stator_kind(sk);
+                                            design_changed = true;
+                                        }
+                                    }
+                                });
+                        });
                         let m = &mut studio.design.motor;
+                        design_changed |= int_stepper(ui, "Slots / Coils", &mut m.slot_count, 9..=54);
+                        match &mut m.stator_topology {
+                            StatorTopology::SlottedConcentrated { slot_fill_factor } => {
+                                design_changed |= param_control(
+                                    ui,
+                                    "Slot Fill",
+                                    slot_fill_factor,
+                                    0.32..=0.68,
+                                    0.02,
+                                    "",
+                                    2,
+                                );
+                            }
+                            StatorTopology::DistributedWound {
+                                coil_pitch_slots,
+                                end_turn_overhang_mm,
+                                ..
+                            } => {
+                                let max_p = (m.slot_count / 2).max(2);
+                                design_changed |=
+                                    int_stepper(ui, "Coil Pitch (slots)", coil_pitch_slots, 2..=max_p);
+                                design_changed |= param_control(
+                                    ui,
+                                    "End Overhang",
+                                    end_turn_overhang_mm,
+                                    2.0..=8.5,
+                                    0.2,
+                                    "mm",
+                                    1,
+                                );
+                            }
+                            StatorTopology::ToroidalWound {
+                                yoke_thickness_mm,
+                                radial_build_mm,
+                            } => {
+                                design_changed |= param_control(
+                                    ui,
+                                    "Yoke Thickness",
+                                    yoke_thickness_mm,
+                                    2.5..=11.0,
+                                    0.2,
+                                    "mm",
+                                    1,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "Wire Build",
+                                    radial_build_mm,
+                                    1.2..=4.0,
+                                    0.1,
+                                    "mm",
+                                    1,
+                                );
+                            }
+                            StatorTopology::Slotless {
+                                winding_thickness_mm,
+                                end_turn_overhang_mm,
+                            } => {
+                                design_changed |= param_control(
+                                    ui,
+                                    "Winding Thick",
+                                    winding_thickness_mm,
+                                    1.4..=4.8,
+                                    0.2,
+                                    "mm",
+                                    1,
+                                );
+                                design_changed |= param_control(
+                                    ui,
+                                    "End Overhang",
+                                    end_turn_overhang_mm,
+                                    1.6..=7.5,
+                                    0.2,
+                                    "mm",
+                                    1,
+                                );
+                            }
+                        }
                         design_changed |= param_control(
                             ui,
                             "Cont Current",
@@ -763,7 +1037,7 @@ pub fn studio_ui_system(
                                 if component_table_row(
                                     ui,
                                     role,
-                                    role.display_name(),
+                                    role.display_name_for(&studio.design),
                                     role.swatch_rgb(),
                                     mass_g,
                                     &mut vis,
@@ -789,7 +1063,7 @@ pub fn studio_ui_system(
                         .color(palette::GRAPHITE_TEXT),
                     );
                 }
-            }
+            });
         });
 
     // =========================================================================
@@ -1204,6 +1478,7 @@ pub fn studio_ui_system(
 
     if design_changed {
         studio.active_preset = None;
+        studio.reset_transition = None;
         studio.refresh_analysis();
         studio.mesh_dirty = true;
     } else if mesh_rebuild_needed {
@@ -1457,7 +1732,7 @@ fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
                     p.with_clip_rect(clip).text(
                         egui::pos2(r_rect.min.x + 16.0, r_rect.center().y),
                         egui::Align2::LEFT_CENTER,
-                        role.display_name(),
+                        role.display_name_for(&studio.design),
                         font_sans_regular(name_font),
                         palette::CARBON_TEXT,
                     );
@@ -1514,9 +1789,12 @@ fn render_bom_spec_table(ui: &mut Ui, studio: &StudioState) {
                             .color(palette::CARBON_TEXT),
                     );
                     ui.label(
-                        RichText::new(format!("TOOTH SF: {:.2}x", perf.tooth_safety_factor))
-                            .font(font_mono_regular(footer_font))
-                            .color(palette::CARBON_TEXT),
+                        RichText::new(format!(
+                            "{}: {:.2}x",
+                            perf.stress_metric_short, perf.tooth_safety_factor
+                        ))
+                        .font(font_mono_regular(footer_font))
+                        .color(palette::CARBON_TEXT),
                     );
                     ui.end_row();
 

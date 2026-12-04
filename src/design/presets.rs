@@ -1,20 +1,25 @@
-use super::params::{ActuatorDesign, GearboxParams, HousingParams, MaterialPreset, MotorParams};
+use super::params::{
+    ActuatorDesign, CycloidalGearboxParams, GearboxSpec, HousingParams, MaterialPreset,
+    MotorParams, PlanetaryGearboxParams, StatorTopology,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesignPreset {
     Qdd36R8,
     Qdd48R9,
     Qdd24R6,
+    Qdd36C15,
 }
 
 impl DesignPreset {
-    pub const ALL: [Self; 3] = [Self::Qdd36R8, Self::Qdd48R9, Self::Qdd24R6];
+    pub const ALL: [Self; 4] = [Self::Qdd36R8, Self::Qdd48R9, Self::Qdd24R6, Self::Qdd36C15];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Qdd36R8 => "QDD-36R8 (36V, 8:1 Leg/Arm Joint)",
             Self::Qdd48R9 => "QDD-48R9 (48V, 9:1 Heavy Joint)",
             Self::Qdd24R6 => "QDD-24R6 (24V, 6:1 Compact Arm)",
+            Self::Qdd36C15 => "QDD-36C15 (36V, 15:1 Cycloidal Toroidal)",
         }
     }
 
@@ -23,6 +28,7 @@ impl DesignPreset {
             Self::Qdd36R8 => qdd_36_r8(),
             Self::Qdd48R9 => qdd_48_r9(),
             Self::Qdd24R6 => qdd_24_r6(),
+            Self::Qdd36C15 => qdd_36_c15(),
         }
     }
 }
@@ -32,7 +38,7 @@ pub fn qdd_36_r8() -> ActuatorDesign {
     ActuatorDesign {
         name: "QDD-36R8".to_string(),
         description: "36V Quasi-Direct Drive actuator with 8:1 planetary stage for legged & manipulator joints".to_string(),
-        gearbox: GearboxParams {
+        gearbox: GearboxSpec::Planetary(PlanetaryGearboxParams {
             module_mm: 0.8,
             pressure_angle_deg: 20.0,
             helix_angle_deg: 0.0,
@@ -47,13 +53,16 @@ pub fn qdd_36_r8() -> ActuatorDesign {
             profile_shift_planet: 0.0,
             sun_bore_mm: 6.0,
             planet_bore_mm: 16.0,
-        },
+        }),
         motor: MotorParams {
             stator_od_mm: 72.0,
             stator_id_mm: 46.0,
             stator_height_mm: 12.0,
             slot_count: 36,
             pole_pairs: 21,
+            stator_topology: StatorTopology::SlottedConcentrated {
+                slot_fill_factor: 0.48,
+            },
             kv_rpm_per_v: 100.0,
             phase_resistance_ohm: 0.09,
             phase_inductance_uh: 140.0,
@@ -85,8 +94,8 @@ pub fn qdd_36_r8() -> ActuatorDesign {
 pub fn qdd_48_r9() -> ActuatorDesign {
     ActuatorDesign {
         name: "QDD-48R9".to_string(),
-        description: "48V High-torque 9:1 QDD actuator for heavy quadruped hip/knee joints".to_string(),
-        gearbox: GearboxParams {
+        description: "48V High-torque 9:1 QDD actuator with distributed end-turn windings".to_string(),
+        gearbox: GearboxSpec::Planetary(PlanetaryGearboxParams {
             module_mm: 0.75,
             pressure_angle_deg: 20.0,
             helix_angle_deg: 0.0,
@@ -101,13 +110,18 @@ pub fn qdd_48_r9() -> ActuatorDesign {
             profile_shift_planet: 0.0,
             sun_bore_mm: 6.0,
             planet_bore_mm: 18.0,
-        },
+        }),
         motor: MotorParams {
             stator_od_mm: 82.0,
             stator_id_mm: 52.0,
             stator_height_mm: 15.0,
             slot_count: 36,
             pole_pairs: 21,
+            stator_topology: StatorTopology::DistributedWound {
+                coil_pitch_slots: 3,
+                end_turn_overhang_mm: 4.5,
+                layers: 2,
+            },
             kv_rpm_per_v: 85.0,
             phase_resistance_ohm: 0.075,
             phase_inductance_uh: 170.0,
@@ -135,12 +149,12 @@ pub fn qdd_48_r9() -> ActuatorDesign {
     }
 }
 
-/// Compact 24V, 6.0:1 fast arm/wrist actuator (also suitable for PA12-CF / CNC hybrid).
+/// Compact 24V, 6.0:1 fast arm/wrist actuator (hybrid carbon-nylon housing).
 pub fn qdd_24_r6() -> ActuatorDesign {
     ActuatorDesign {
         name: "QDD-24R6".to_string(),
         description: "24V Compact 6:1 QDD actuator for robotic manipulator arms".to_string(),
-        gearbox: GearboxParams {
+        gearbox: GearboxSpec::Planetary(PlanetaryGearboxParams {
             module_mm: 0.8,
             pressure_angle_deg: 20.0,
             helix_angle_deg: 0.0,
@@ -155,13 +169,16 @@ pub fn qdd_24_r6() -> ActuatorDesign {
             profile_shift_planet: 0.0,
             sun_bore_mm: 5.0,
             planet_bore_mm: 12.0,
-        },
+        }),
         motor: MotorParams {
             stator_od_mm: 52.0,
             stator_id_mm: 30.0,
             stator_height_mm: 10.0,
             slot_count: 24,
             pole_pairs: 14,
+            stator_topology: StatorTopology::SlottedConcentrated {
+                slot_fill_factor: 0.48,
+            },
             kv_rpm_per_v: 140.0,
             phase_resistance_ohm: 0.12,
             phase_inductance_uh: 95.0,
@@ -185,6 +202,64 @@ pub fn qdd_24_r6() -> ActuatorDesign {
         },
         gear_material: MaterialPreset::Aluminum7075,
         housing_material: MaterialPreset::CarbonNylonPA12,
+        carrier_material: MaterialPreset::Aluminum7075,
+    }
+}
+
+/// High-reduction 36V, 15:1 dual-disc Cycloidal actuator with Toroidal ring windings.
+pub fn qdd_36_c15() -> ActuatorDesign {
+    ActuatorDesign {
+        name: "QDD-36C15".to_string(),
+        description: "36V Dual-disc 15:1 Cycloidal actuator driven by a Toroidal-wound BLDC stator".to_string(),
+        gearbox: GearboxSpec::Cycloidal(CycloidalGearboxParams {
+            num_lobes: 15,
+            pin_count: 16,
+            auto_sync_pins: true,
+            pin_circle_radius_mm: 38.5,
+            roller_radius_mm: 2.0,
+            eccentricity_mm: 1.25,
+            disc_count: 2,
+            disc_thickness_mm: 4.5,
+            backlash_mm: 0.04,
+            input_bore_mm: 6.0,
+            cam_bearing_od_mm: 17.0,
+            output_pin_count: 6,
+            output_pin_circle_mm: 48.0,
+            output_pin_dia_mm: 4.8,
+        }),
+        motor: MotorParams {
+            stator_od_mm: 72.0,
+            stator_id_mm: 44.0,
+            stator_height_mm: 12.0,
+            slot_count: 36,
+            pole_pairs: 21,
+            stator_topology: StatorTopology::ToroidalWound {
+                yoke_thickness_mm: 6.2,
+                radial_build_mm: 2.6,
+            },
+            kv_rpm_per_v: 110.0,
+            phase_resistance_ohm: 0.082,
+            phase_inductance_uh: 120.0,
+            bus_voltage_v: 36.0,
+            cont_current_a: 18.0,
+            peak_current_a: 42.0,
+            winding_max_temp_c: 125.0,
+            thermal_resistance_c_per_w: 1.55,
+            thermal_capacitance_j_per_c: 44.0,
+        },
+        housing: HousingParams {
+            wall_thickness_mm: 5.0,
+            flange_thickness_mm: 4.5,
+            mounting_bolt_count: 6,
+            mounting_bolt_dia_mm: 4.2,
+            output_bolt_count: 6,
+            output_bolt_circle_mm: 48.0,
+            output_bolt_dia_mm: 4.2,
+            axial_clearance_mm: 1.2,
+            cutaway_arc_deg: 225.0,
+        },
+        gear_material: MaterialPreset::Steel4140,
+        housing_material: MaterialPreset::Aluminum7075,
         carrier_material: MaterialPreset::Aluminum7075,
     }
 }

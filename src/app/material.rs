@@ -1,111 +1,17 @@
-use bevy::asset::{RenderAssetUsages, uuid_handle};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor,
-    TextureViewDimension,
+    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
-use bevy::shader::ShaderRef;
 use wgpu_types::TextureDataOrder;
-
-use crate::design::{ActuatorDesign, MaterialPreset};
-use crate::geometry::PartRole;
-
-pub const SURFACE_SHADER_HANDLE: Handle<Shader> =
-    uuid_handle!("8c3f7a42-1f90-4a8e-b3d1-5e6c8a2f9b10");
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum SurfaceKind {
-    Flat = 0,
-    BrushedAluminum = 1,
-    MachinedSteel = 2,
-    SiliconSteel = 3,
-    CopperWinding = 4,
-    CarbonNylon = 5,
-    PrintedPetg = 6,
-    Fr4Pcb = 7,
-}
-
-impl From<MaterialPreset> for SurfaceKind {
-    fn from(preset: MaterialPreset) -> Self {
-        match preset {
-            MaterialPreset::Aluminum7075 => Self::BrushedAluminum,
-            MaterialPreset::Steel4140 => Self::MachinedSteel,
-            MaterialPreset::CarbonNylonPA12 => Self::CarbonNylon,
-            MaterialPreset::Petg => Self::PrintedPetg,
-        }
-    }
-}
-
-pub fn surface_kind_for_part(
-    role: PartRole,
-    is_submesh: bool,
-    design: &ActuatorDesign,
-) -> SurfaceKind {
-    match role {
-        PartRole::SunGear | PartRole::PlanetGear => SurfaceKind::from(design.gear_material),
-        PartRole::RingHousing | PartRole::PlanetCarrier | PartRole::RearEndbell => {
-            SurfaceKind::from(design.housing_material)
-        }
-        PartRole::Bearings | PartRole::Fasteners | PartRole::MagnetPoles => {
-            SurfaceKind::MachinedSteel
-        }
-        PartRole::StatorCore => SurfaceKind::SiliconSteel,
-        PartRole::CopperWindings => SurfaceKind::CopperWinding,
-        PartRole::RotorBell => SurfaceKind::BrushedAluminum,
-        PartRole::DriverBoard => {
-            if is_submesh {
-                SurfaceKind::MachinedSteel
-            } else {
-                SurfaceKind::Fr4Pcb
-            }
-        }
-    }
-}
-
-#[derive(ShaderType, Debug, Clone, Copy)]
-pub struct SurfaceUniform {
-    pub kind: u32,
-    pub intensity: f32,
-    pub scale_mm: f32,
-    pub _pad: f32,
-}
-
-impl Default for SurfaceUniform {
-    fn default() -> Self {
-        Self {
-            kind: SurfaceKind::Flat as u32,
-            intensity: 1.0,
-            scale_mm: 1.0,
-            _pad: 0.0,
-        }
-    }
-}
-
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
-pub struct ActuatorSurfaceExt {
-    #[uniform(100)]
-    pub params: SurfaceUniform,
-}
-
-impl MaterialExtension for ActuatorSurfaceExt {
-    fn fragment_shader() -> ShaderRef {
-        SURFACE_SHADER_HANDLE.into()
-    }
-}
-
-pub type ActuatorMaterial = ExtendedMaterial<StandardMaterial, ActuatorSurfaceExt>;
 
 pub fn make_actuator_material(
     rgba: [f32; 4],
     metallic: f32,
     roughness: f32,
     xray: bool,
-    kind: SurfaceKind,
-    realistic_textures: bool,
-) -> ActuatorMaterial {
-    let base = if xray {
+) -> StandardMaterial {
+    if xray {
         StandardMaterial {
             base_color: Color::srgba(rgba[0], rgba[1], rgba[2], 0.24),
             metallic: metallic * 0.5,
@@ -122,18 +28,6 @@ pub fn make_actuator_material(
             perceptual_roughness: roughness,
             ..default()
         }
-    };
-
-    ExtendedMaterial {
-        base,
-        extension: ActuatorSurfaceExt {
-            params: SurfaceUniform {
-                kind: kind as u32,
-                intensity: if realistic_textures { 1.0 } else { 0.0 },
-                scale_mm: 1.0,
-                _pad: 0.0,
-            },
-        },
     }
 }
 

@@ -164,36 +164,34 @@ pub fn extrude_annular_contour(
     TriMesh::new(positions, indices)
 }
 
+/// Sample the intersection of a CCW closed 2D contour around the origin at polar angle `theta`.
+pub fn sample_contour_at_angle(pts: &[Vec2], theta: f32) -> Vec2 {
+    let n = pts.len();
+    let target_dir = Vec2::new(theta.cos(), theta.sin());
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let det = target_dir.x * (b.y - a.y) - target_dir.y * (b.x - a.x);
+        if det.abs() < 1e-8 {
+            continue;
+        }
+        let u = (target_dir.x * (-a.y) - target_dir.y * (-a.x)) / det;
+        let r = (a.x * (b.y - a.y) - a.y * (b.x - a.x)) / det;
+        if (-1e-4..=1.0 + 1e-4).contains(&u) && r > 0.0 {
+            return target_dir * r;
+        }
+    }
+    target_dir * pts[0].length()
+}
+
 /// Slice a CCW closed contour around the origin to the angular arc `[0, arc_rad]`,
 /// returning open polylines ordered from angle 0 to `arc_rad`.
 fn slice_contour_arc(pts: &[Vec2], arc_rad: f32) -> Vec<Vec2> {
     let n = pts.len();
     let (_, angs) = unwrapped_angles_from(pts, 0, 0.0);
 
-    // Sample polar radius by intersecting ray angle theta with polygon segments
-    let sample_at_angle = |theta: f32| -> Vec2 {
-        let target_dir = Vec2::new(theta.cos(), theta.sin());
-        for i in 0..n {
-            let a = pts[i];
-            let b = pts[(i + 1) % n];
-            let det = target_dir.x * (b.y - a.y) - target_dir.y * (b.x - a.x);
-            if det.abs() < 1e-8 {
-                continue;
-            }
-            // target_dir * r = a + u * (b - a) => u * (b-a) - r * target_dir = -a
-            let u = (target_dir.x * (-a.y) - target_dir.y * (-a.x)) / -det;
-            let r = (a.x * (b.y - a.y) - a.y * (b.x - a.x)) / det;
-            if (-1e-4..=1.0 + 1e-4).contains(&u) && r > 0.0 {
-                return target_dir * r;
-            }
-        }
-        // Fallback nearest point
-        let r = pts[0].length();
-        target_dir * r
-    };
-
     let mut out = Vec::new();
-    out.push(sample_at_angle(0.0));
+    out.push(sample_contour_at_angle(pts, 0.0));
 
     // Collect vertices strictly inside (0, arc_rad) in unwrapped order
     let mut interior: Vec<(f32, Vec2)> = Vec::new();
@@ -216,7 +214,7 @@ fn slice_contour_arc(pts: &[Vec2], arc_rad: f32) -> Vec<Vec2> {
         }
     }
 
-    let end_pt = sample_at_angle(arc_rad);
+    let end_pt = sample_contour_at_angle(pts, arc_rad);
     if out.last().is_none_or(|prev| prev.distance(end_pt) > 1e-4) {
         out.push(end_pt);
     }
@@ -232,8 +230,22 @@ pub fn extrude_annular_cutaway(
     z1: f32,
     arc_deg: f32,
 ) -> TriMesh {
+    extrude_annular_cutaway_twisted(outer, inner, z0, z1, arc_deg, 0.0, 1)
+}
+
+/// Extrude a helical annular cutaway sector with optional axial twist across `axial_slices`.
+pub fn extrude_annular_cutaway_twisted(
+    outer: &[Vec2],
+    inner: &[Vec2],
+    z0: f32,
+    z1: f32,
+    arc_deg: f32,
+    twist_rad: f32,
+    axial_slices: usize,
+) -> TriMesh {
+    let slices = axial_slices.max(1);
     if arc_deg >= 359.5 {
-        return extrude_annular_contour(outer, inner, z0, z1, 0.0, 1);
+        return extrude_annular_contour(outer, inner, z0, z1, twist_rad, slices);
     }
 
     let arc_rad = arc_deg.clamp(30.0, 350.0).to_radians();
@@ -278,13 +290,16 @@ pub fn extrude_annular_cutaway(
         .collect();
 
     let stride = n_out + n_in;
-    let mut positions = Vec::with_capacity(stride * 2);
-    for z in [z0, z1] {
+    let mut positions = Vec::with_capacity(stride * (slices + 1));
+    for s in 0..=slices {
+        let frac = s as f32 / slices as f32;
+        let z = z0 + (z1 - z0) * frac;
+        let (sin_t, cos_t) = (twist_rad * frac).sin_cos();
         for p in &out_arc {
-            positions.push([p.x, p.y, z]);
+            positions.push([p.x * cos_t - p.y * sin_t, p.x * sin_t + p.y * cos_t, z]);
         }
         for p in &in_arc {
-            positions.push([p.x, p.y, z]);
+            positions.push([p.x * cos_t - p.y * sin_t, p.x * sin_t + p.y * cos_t, z]);
         }
     }
 
@@ -293,43 +308,45 @@ pub fn extrude_annular_cutaway(
 
     let mut indices = Vec::new();
 
-    // Outer arc wall
-    for k in 0..(n_out - 1) {
-        let a = out_i(0, k);
-        let b = out_i(0, k + 1);
-        let c = out_i(1, k + 1);
-        let d = out_i(1, k);
-        indices.push([a, b, c]);
-        indices.push([a, c, d]);
+    for s in 0..slices {
+        // Outer arc wall
+        for k in 0..(n_out - 1) {
+            let a = out_i(s, k);
+            let b = out_i(s, k + 1);
+            let c = out_i(s + 1, k + 1);
+            let d = out_i(s + 1, k);
+            indices.push([a, b, c]);
+            indices.push([a, c, d]);
+        }
+
+        // Inner arc wall
+        for k in 0..(n_in - 1) {
+            let a = in_i(s, k);
+            let b = in_i(s, k + 1);
+            let c = in_i(s + 1, k + 1);
+            let d = in_i(s + 1, k);
+            indices.push([a, c, b]);
+            indices.push([a, d, c]);
+        }
+
+        // Cut wall at angle 0 (normal -Y at z0)
+        indices.push([in_i(s, 0), out_i(s, 0), out_i(s + 1, 0)]);
+        indices.push([in_i(s, 0), out_i(s + 1, 0), in_i(s + 1, 0)]);
+
+        // Cut wall at angle arc_rad
+        indices.push([
+            out_i(s, n_out - 1),
+            in_i(s, n_in - 1),
+            in_i(s + 1, n_in - 1),
+        ]);
+        indices.push([
+            out_i(s, n_out - 1),
+            in_i(s + 1, n_in - 1),
+            out_i(s + 1, n_out - 1),
+        ]);
     }
 
-    // Inner arc wall
-    for k in 0..(n_in - 1) {
-        let a = in_i(0, k);
-        let b = in_i(0, k + 1);
-        let c = in_i(1, k + 1);
-        let d = in_i(1, k);
-        indices.push([a, c, b]);
-        indices.push([a, d, c]);
-    }
-
-    // Cut wall at angle 0 (normal -Y)
-    indices.push([in_i(0, 0), out_i(0, 0), out_i(1, 0)]);
-    indices.push([in_i(0, 0), out_i(1, 0), in_i(1, 0)]);
-
-    // Cut wall at angle arc_rad (normal +theta)
-    indices.push([
-        out_i(0, n_out - 1),
-        in_i(0, n_in - 1),
-        in_i(1, n_in - 1),
-    ]);
-    indices.push([
-        out_i(0, n_out - 1),
-        in_i(1, n_in - 1),
-        out_i(1, n_out - 1),
-    ]);
-
-    // Top and bottom annular sector caps
+    // Top (s = slices) and bottom (s = 0) annular sector caps
     let mut oi = 0usize;
     let mut ii = 0usize;
     while oi < n_out - 1 || ii < n_in - 1 {
@@ -342,11 +359,11 @@ pub fn extrude_annular_cutaway(
         };
 
         if adv_out {
-            indices.push([out_i(1, oi), out_i(1, oi + 1), in_i(1, ii)]);
+            indices.push([out_i(slices, oi), out_i(slices, oi + 1), in_i(slices, ii)]);
             indices.push([out_i(0, oi), in_i(0, ii), out_i(0, oi + 1)]);
             oi += 1;
         } else {
-            indices.push([out_i(1, oi), in_i(1, ii + 1), in_i(1, ii)]);
+            indices.push([out_i(slices, oi), in_i(slices, ii + 1), in_i(slices, ii)]);
             indices.push([out_i(0, oi), in_i(0, ii), in_i(0, ii + 1)]);
             ii += 1;
         }
@@ -358,15 +375,30 @@ pub fn extrude_annular_cutaway(
 /// Revolve a closed, CCW 2D cross-section polygon `profile_rz` (each point `(r_mm, z_mm)` with `r > 0`)
 /// around the Z-axis. If `arc_deg < 359.5`, produces a watertight cutaway solid with capped cross-sections.
 pub fn revolve_profile_rz(profile_rz: &[(f32, f32)], segments: usize, arc_deg: f32) -> TriMesh {
+    sweep_profile_arc_rz_impl(profile_rz, segments.max(12), arc_deg, 20.0)
+}
+
+/// Sweep a closed, CCW 2D cross-section polygon `(r_mm, z_mm)` across a partial angular arc `[0, arc_deg]`
+/// (`1.0..=350.0`), capping both angular end faces with ear-clipped triangles.
+pub fn sweep_profile_arc_rz(profile_rz: &[(f32, f32)], arc_deg: f32, arc_steps: usize) -> TriMesh {
+    sweep_profile_arc_rz_impl(profile_rz, arc_steps.max(2), arc_deg.clamp(1.0, 350.0), 1.0)
+}
+
+fn sweep_profile_arc_rz_impl(
+    profile_rz: &[(f32, f32)],
+    segments: usize,
+    arc_deg: f32,
+    min_cut_deg: f32,
+) -> TriMesh {
     assert!(profile_rz.len() >= 3);
     let m = profile_rz.len();
     let full = arc_deg >= 359.5;
-    let segs = segments.max(12);
+    let segs = segments.max(2);
     let ring_count = if full { segs } else { segs + 1 };
     let arc_rad = if full {
         std::f32::consts::TAU
     } else {
-        arc_deg.clamp(20.0, 350.0).to_radians()
+        arc_deg.clamp(min_cut_deg, 350.0).to_radians()
     };
 
     let mut positions = Vec::with_capacity(ring_count * m);
@@ -601,6 +633,335 @@ pub fn sector_arc_block(
     TriMesh::new(positions, indices)
 }
 
+/// Generate a closed, watertight solid of revolution centered at `(cx, cy)` spanning from
+/// bottom center pole `z_bot_pole` through open CCW `(r > 0, z)` rings up/inward to `z_top_pole`.
+pub fn revolved_solid_axis(
+    cx: f32,
+    cy: f32,
+    z_bot_pole: f32,
+    z_top_pole: f32,
+    rings_rz: &[(f32, f32)],
+    segments: usize,
+) -> TriMesh {
+    assert!(rings_rz.len() >= 2);
+    let n = segments.max(10);
+    let m = rings_rz.len();
+    let mut positions = Vec::with_capacity(n * m + 2);
+
+    for s in 0..n {
+        let a = std::f32::consts::TAU * (s as f32) / (n as f32);
+        let (sin_a, cos_a) = a.sin_cos();
+        for &(r, z) in rings_rz {
+            positions.push([cx + r * cos_a, cy + r * sin_a, z]);
+        }
+    }
+    let bot_pole = (n * m) as u32;
+    let top_pole = (n * m + 1) as u32;
+    positions.push([cx, cy, z_bot_pole]);
+    positions.push([cx, cy, z_top_pole]);
+
+    let mut indices = Vec::with_capacity(n * (2 * (m - 1) + 2));
+    for s in 0..n {
+        let s_next = (s + 1) % n;
+        for j in 0..(m - 1) {
+            let a = (s * m + j) as u32;
+            let b = (s * m + j + 1) as u32;
+            let c = (s_next * m + j + 1) as u32;
+            let d = (s_next * m + j) as u32;
+            indices.push([a, d, c]);
+            indices.push([a, c, b]);
+        }
+        let a0 = (s * m) as u32;
+        let d0 = (s_next * m) as u32;
+        indices.push([bot_pole, d0, a0]);
+
+        let am = (s * m + m - 1) as u32;
+        let dm = (s_next * m + m - 1) as u32;
+        indices.push([top_pole, am, dm]);
+    }
+
+    TriMesh::new(positions, indices)
+}
+
+/// Socket-head cap screw profile with chamfered top crown and recessed socket bore.
+pub fn solid_socket_bolt(
+    cx: f32,
+    cy: f32,
+    r_head: f32,
+    z0: f32,
+    z1: f32,
+    head_up: bool,
+    segments: usize,
+) -> TriMesh {
+    let h = (z1 - z0).abs().max(0.8);
+    let ch = (h * 0.18).min(r_head * 0.22);
+    let r_sock = r_head * 0.52;
+    let depth = h * 0.56;
+    if head_up {
+        let rings = [
+            (r_head * 0.88, z0),
+            (r_head, z0 + ch * 0.6),
+            (r_head, z1 - ch),
+            (r_head - ch, z1),
+            (r_sock, z1),
+            (r_sock * 0.88, z1 - depth),
+        ];
+        revolved_solid_axis(cx, cy, z0, z1 - depth, &rings, segments)
+    } else {
+        let rings = [
+            (r_sock * 0.88, z0 + depth),
+            (r_sock, z0),
+            (r_head - ch, z0),
+            (r_head, z0 + ch),
+            (r_head, z1 - ch * 0.6),
+            (r_head * 0.88, z1),
+        ];
+        revolved_solid_axis(cx, cy, z0 + depth, z1, &rings, segments)
+    }
+}
+
+/// Triangulate a simple CCW polygon whose vertices are indices into `pts_2d`.
+fn ear_clip_indexed_2d(pts_2d: &[Vec2], poly_indices: &[usize]) -> Vec<[usize; 3]> {
+    let local_pts: Vec<(f32, f32)> = poly_indices
+        .iter()
+        .map(|&idx| (pts_2d[idx].x, pts_2d[idx].y))
+        .collect();
+    ear_clip_2d(&local_pts)
+        .into_iter()
+        .map(|[a, b, c]| [poly_indices[a], poly_indices[b], poly_indices[c]])
+        .collect()
+}
+
+/// Extrude a closed disc bounded by `outer` and `inner` (both CCW around origin) with `hole_count`
+/// equally spaced circular pin holes centered at radius `hole_circle_r` and angle `2*pi*k/hole_count`.
+/// Uses manifold radial sector decomposition so caps and walls are strictly watertight.
+#[allow(clippy::too_many_arguments)]
+pub fn extrude_perforated_disc(
+    outer: &[Vec2],
+    inner: &[Vec2],
+    hole_circle_r: f32,
+    hole_count: usize,
+    hole_radius: f32,
+    hole_segments: usize,
+    z0: f32,
+    z1: f32,
+) -> TriMesh {
+    let m = hole_count.max(2);
+    let half_hole = (hole_segments / 2).max(4);
+    let s_hole = half_hole * 2;
+    let sector_span = std::f32::consts::TAU / m as f32;
+
+    let mut pts_2d: Vec<Vec2> = Vec::new();
+    let push_pt = |pts: &mut Vec<Vec2>, p: Vec2| -> usize {
+        let idx = pts.len();
+        pts.push(p);
+        idx
+    };
+
+    // Shared ray anchor vertices at sector dividers ray_ang[k] = (k - 0.5) * sector_span
+    let mut out_ray = Vec::with_capacity(m);
+    let mut in_ray = Vec::with_capacity(m);
+    let mut mid_ray = Vec::with_capacity(m);
+    for k in 0..m {
+        let ray_ang = (k as f32 - 0.5) * sector_span;
+        out_ray.push(push_pt(&mut pts_2d, sample_contour_at_angle(outer, ray_ang)));
+        in_ray.push(push_pt(&mut pts_2d, sample_contour_at_angle(inner, ray_ang)));
+        mid_ray.push(push_pt(
+            &mut pts_2d,
+            Vec2::new(hole_circle_r * ray_ang.cos(), hole_circle_r * ray_ang.sin()),
+        ));
+    }
+
+    // Extract unwrapped angles for outer/inner once
+    let collect_sector_pts = |src: &[Vec2], a0: f32, a1: f32| -> Vec<(f32, Vec2)> {
+        let mut items = Vec::new();
+        for &p in src {
+            let mut rel = p.y.atan2(p.x) - a0;
+            while rel < 0.0 {
+                rel += std::f32::consts::TAU;
+            }
+            while rel >= std::f32::consts::TAU {
+                rel -= std::f32::consts::TAU;
+            }
+            let span = a1 - a0;
+            if rel > 1e-4 && rel < span - 1e-4 {
+                items.push((rel, p));
+            }
+        }
+        items.sort_by(|x, y| x.0.total_cmp(&y.0));
+        items
+    };
+
+    let mut out_sectors: Vec<Vec<usize>> = Vec::with_capacity(m);
+    let mut in_sectors: Vec<Vec<usize>> = Vec::with_capacity(m);
+    let mut hole_loops: Vec<Vec<usize>> = Vec::with_capacity(m);
+
+    for k in 0..m {
+        let a0 = (k as f32 - 0.5) * sector_span;
+        let a1 = (k as f32 + 0.5) * sector_span;
+        let beta = k as f32 * sector_span;
+
+        let mut o_seq = vec![out_ray[k]];
+        let out_end_p = pts_2d[out_ray[(k + 1) % m]];
+        for (_, p) in collect_sector_pts(outer, a0, a1) {
+            let prev_p = pts_2d[*o_seq.last().unwrap()];
+            if prev_p.distance(p) > 2e-3 && out_end_p.distance(p) > 2e-3 {
+                o_seq.push(push_pt(&mut pts_2d, p));
+            }
+        }
+        o_seq.push(out_ray[(k + 1) % m]);
+        out_sectors.push(o_seq);
+
+        let mut i_seq = vec![in_ray[k]];
+        let in_end_p = pts_2d[in_ray[(k + 1) % m]];
+        for (_, p) in collect_sector_pts(inner, a0, a1) {
+            let prev_p = pts_2d[*i_seq.last().unwrap()];
+            if prev_p.distance(p) > 2e-3 && in_end_p.distance(p) > 2e-3 {
+                i_seq.push(push_pt(&mut pts_2d, p));
+            }
+        }
+        i_seq.push(in_ray[(k + 1) % m]);
+        in_sectors.push(i_seq);
+
+        // Hole centered at (hole_circle_r, beta); local angle 0 points to H_left (beta - pi/2)
+        let center = Vec2::new(hole_circle_r * beta.cos(), hole_circle_r * beta.sin());
+        let mut h_loop = Vec::with_capacity(s_hole);
+        for j in 0..s_hole {
+            let local_a = (beta - std::f32::consts::FRAC_PI_2)
+                + std::f32::consts::TAU * (j as f32) / (s_hole as f32);
+            h_loop.push(push_pt(
+                &mut pts_2d,
+                center + Vec2::new(hole_radius * local_a.cos(), hole_radius * local_a.sin()),
+            ));
+        }
+        hole_loops.push(h_loop);
+    }
+
+    let n2d = pts_2d.len();
+    let mut positions = Vec::with_capacity(n2d * 2);
+    for p in &pts_2d {
+        positions.push([p.x, p.y, z0]);
+    }
+    for p in &pts_2d {
+        positions.push([p.x, p.y, z1]);
+    }
+    let bot_v = |idx: usize| -> u32 { idx as u32 };
+    let top_v = |idx: usize| -> u32 { (n2d + idx) as u32 };
+
+    let mut indices = Vec::new();
+
+    // Physical side walls only along outer perimeter, inner bore, and circular holes
+    for k in 0..m {
+        let o = &out_sectors[k];
+        for w in o.windows(2) {
+            let (i0, i1) = (w[0], w[1]);
+            indices.push([bot_v(i0), bot_v(i1), top_v(i1)]);
+            indices.push([bot_v(i0), top_v(i1), top_v(i0)]);
+        }
+        let inn = &in_sectors[k];
+        for w in inn.windows(2) {
+            let (i0, i1) = (w[0], w[1]);
+            indices.push([bot_v(i0), top_v(i1), bot_v(i1)]);
+            indices.push([bot_v(i0), top_v(i0), top_v(i1)]);
+        }
+        let h = &hole_loops[k];
+        for j in 0..s_hole {
+            let i0 = h[j];
+            let i1 = h[(j + 1) % s_hole];
+            indices.push([bot_v(i0), top_v(i1), bot_v(i1)]);
+            indices.push([bot_v(i0), top_v(i0), top_v(i1)]);
+        }
+    }
+
+    // Sector-split top and bottom caps (zero-hole simple CCW polygons per half)
+    for k in 0..m {
+        let k_next = (k + 1) % m;
+        let o = &out_sectors[k];
+        let inn = &in_sectors[k];
+        let h = &hole_loops[k];
+
+        let mut outer_half = Vec::with_capacity(o.len() + half_hole + 4);
+        outer_half.extend_from_slice(o);
+        outer_half.push(mid_ray[k_next]);
+        for j in (0..=half_hole).rev() {
+            outer_half.push(h[j]);
+        }
+        outer_half.push(mid_ray[k]);
+
+        let mut inner_half = Vec::with_capacity(inn.len() + half_hole + 4);
+        for &idx in inn.iter().rev() {
+            inner_half.push(idx);
+        }
+        inner_half.push(mid_ray[k]);
+        inner_half.push(h[0]);
+        for j in ((half_hole)..s_hole).rev() {
+            inner_half.push(h[j]);
+        }
+        inner_half.push(mid_ray[k_next]);
+
+        for tri in ear_clip_indexed_2d(&pts_2d, &outer_half)
+            .into_iter()
+            .chain(ear_clip_indexed_2d(&pts_2d, &inner_half))
+        {
+            indices.push([top_v(tri[0]), top_v(tri[1]), top_v(tri[2])]);
+            indices.push([bot_v(tri[0]), bot_v(tri[2]), bot_v(tri[1])]);
+        }
+    }
+
+    TriMesh::new(positions, indices)
+}
+
+/// Sweep a CCW 2D cross-section polygon `(u, v)` continuously around a closed 3D curve of
+/// `(center_point, reference_outward_normal)` stations with zero caps (watertight topological torus).
+pub fn sweep_closed_coil_loop(
+    stations: &[(glam::Vec3, glam::Vec3)],
+    section_uv: &[(f32, f32)],
+) -> TriMesh {
+    let n = stations.len();
+    let m = section_uv.len();
+    assert!(n >= 3 && m >= 3);
+
+    let mut positions = Vec::with_capacity(n * m);
+    for s in 0..n {
+        let p_prev = stations[(s + n - 1) % n].0;
+        let p_curr = stations[s].0;
+        let p_next = stations[(s + 1) % n].0;
+        let t = (p_next - p_prev).normalize_or_zero();
+        let n_ref = stations[s].1;
+        let mut b = t.cross(n_ref);
+        if b.length_squared() < 1e-6 {
+            let fallback = if t.z.abs() < 0.8 {
+                glam::Vec3::Z
+            } else {
+                glam::Vec3::X
+            };
+            b = t.cross(fallback);
+        }
+        b = b.normalize();
+        let normal = b.cross(t).normalize();
+        for &(u, v) in section_uv {
+            let wp = p_curr + normal * u + b * v;
+            positions.push([wp.x, wp.y, wp.z]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(n * m * 2);
+    for s in 0..n {
+        let s_next = (s + 1) % n;
+        for j in 0..m {
+            let j_next = (j + 1) % m;
+            let a = (s * m + j) as u32;
+            let b = (s_next * m + j) as u32;
+            let c = (s_next * m + j_next) as u32;
+            let d = (s * m + j_next) as u32;
+            indices.push([a, d, c]);
+            indices.push([a, c, b]);
+        }
+    }
+
+    TriMesh::new(positions, indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +978,19 @@ mod tests {
 
         let cut = extrude_annular_cutaway(&outer, &inner, 0.0, 10.0, 220.0);
         cut.verify_watertight().expect("cutaway annulus watertight");
+
+        let cut_helix = extrude_annular_cutaway_twisted(&outer, &inner, 0.0, 10.0, 225.0, -0.22, 8);
+        cut_helix.verify_watertight().expect("helical cutaway annulus watertight");
+
+        // Verify sample_contour_at_angle hits exact midpoint of flat diamond edges
+        let diamond = vec![
+            Vec2::new(10.0, 0.0),
+            Vec2::new(0.0, 10.0),
+            Vec2::new(-10.0, 0.0),
+            Vec2::new(0.0, -10.0),
+        ];
+        let hit = sample_contour_at_angle(&diamond, std::f32::consts::FRAC_PI_4);
+        assert!((hit - Vec2::new(5.0, 5.0)).length() < 1e-3);
     }
 
     #[test]
@@ -636,5 +1010,40 @@ mod tests {
 
         let sec = sector_arc_block(20.0, 25.0, 0.0, 8.0, 7.2, 4);
         sec.verify_watertight().expect("sector arc block watertight");
+
+        let bolt_up = solid_socket_bolt(0.0, 0.0, 3.0, 0.0, 2.2, true, 18);
+        bolt_up.verify_watertight().expect("socket bolt up watertight");
+
+        let bolt_dn = solid_socket_bolt(0.0, 0.0, 3.0, -2.2, 0.0, false, 18);
+        bolt_dn.verify_watertight().expect("socket bolt down watertight");
+
+        let coil_prof = vec![
+            (18.0, 0.2),
+            (22.0, 0.2),
+            (22.6, 0.8),
+            (21.7, 1.7),
+            (18.3, 1.7),
+            (17.4, 0.8),
+        ];
+        let coil = sweep_profile_arc_rz(&coil_prof, 10.0, 4);
+        coil.verify_watertight().expect("crowned coil arc watertight");
+
+        let outer = circle_contour(30.0, 96);
+        let inner = circle_contour(8.0, 32);
+        let perf = extrude_perforated_disc(&outer, &inner, 19.0, 6, 3.2, 16, 0.0, 4.5);
+        perf.verify_watertight().expect("perforated disc watertight");
+
+        let stations: Vec<(glam::Vec3, glam::Vec3)> = (0..16)
+            .map(|i| {
+                let a = std::f32::consts::TAU * (i as f32) / 16.0;
+                (
+                    glam::Vec3::new(20.0 + 4.0 * a.cos(), 4.0 * a.sin(), 2.0),
+                    glam::Vec3::new(a.cos(), a.sin(), 0.0),
+                )
+            })
+            .collect();
+        let sect = [(-0.8, -0.8), (0.8, -0.8), (0.8, 0.8), (-0.8, 0.8)];
+        let loop_mesh = sweep_closed_coil_loop(&stations, &sect);
+        loop_mesh.verify_watertight().expect("closed coil loop watertight");
     }
 }

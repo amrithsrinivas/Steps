@@ -3,7 +3,8 @@ pub mod presets;
 pub mod validate;
 
 pub use params::{
-    ActuatorDesign, BuildStyle, GearboxParams, HousingParams, MaterialPreset, MotorParams,
+    ActuatorDesign, BuildStyle, CycloidalGearboxParams, GearboxKind, GearboxSpec, HousingParams,
+    MaterialPreset, MotorParams, PlanetaryGearboxParams, StatorKind, StatorTopology,
 };
 pub use presets::DesignPreset;
 pub use validate::{

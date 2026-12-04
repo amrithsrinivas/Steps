@@ -15,7 +15,7 @@ use super::state::{ExportKind, StudioState};
 #[derive(Debug)]
 pub enum IoEvent {
     Working(String),
-    LoadedDesign { design: ActuatorDesign, source: String },
+    LoadedDesign { design: Box<ActuatorDesign>, source: String },
     Done { message: String, is_error: bool },
     Cancelled,
 }
@@ -72,7 +72,7 @@ pub fn begin_open_project(studio: &mut StudioState, channel: &IoChannel) {
             let _ = tx.send(IoEvent::Working(format!("LOADING {}...", path.display())));
             let ev = match load_project_json(&path) {
                 Ok(design) => IoEvent::LoadedDesign {
-                    design,
+                    design: Box::new(design),
                     source: path.display().to_string(),
                 },
                 Err(message) => IoEvent::Done {

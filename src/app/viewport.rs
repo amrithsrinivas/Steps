@@ -11,10 +11,9 @@ use bevy_egui::{EguiGlobalSettings, PrimaryEguiContext};
 use wgpu_types::BlendState;
 
 use crate::geometry::{PartRole, build_assembly, build_single_magnet_pole};
+use crate::sim::motor_angle_for_output_angle;
 
-use super::material::{
-    ActuatorMaterial, build_studio_env_map, make_actuator_material, surface_kind_for_part,
-};
+use super::material::{build_studio_env_map, make_actuator_material};
 use super::state::{
     CameraRig, MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PartInstance,
     StudioState, UiViewportRect, WorldCamera, compute_assembly_bounds_m,
@@ -105,7 +104,7 @@ pub fn rebuild_assembly_meshes(
     mut studio: ResMut<StudioState>,
     existing: Query<Entity, With<PartInstance>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ActuatorMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if studio.loading_frames > 1 {
         studio.loading_frames -= 1;
@@ -128,51 +127,68 @@ pub fn rebuild_assembly_meshes(
         commands.entity(entity).despawn();
     }
 
-    let tex_on = studio.realistic_textures;
     let asm = build_assembly(&studio.design, studio.cutaway);
 
     for part in asm.parts {
         let (rgba, metallic, roughness) = part.pbr;
         let is_xray_target =
             studio.xray_housing && matches!(part.role, PartRole::RingHousing | PartRole::RotorBell);
-        let main_kind = surface_kind_for_part(part.role, false, &studio.design);
-        let sub_kind = surface_kind_for_part(part.role, true, &studio.design);
 
         if part.role == PartRole::PlanetGear {
             let mesh_handle = meshes.add(part.mesh.to_bevy_mesh(34.0));
-            let mat_handle = materials.add(make_actuator_material(
-                rgba,
-                metallic,
-                roughness,
-                false,
-                main_kind,
-                tex_on,
-            ));
-            for k in 0..studio.design.gearbox.num_planets.max(1) {
+            let mat_handle =
+                materials.add(make_actuator_material(rgba, metallic, roughness, false));
+            if part.submeshes.is_empty() {
+                for k in 0..studio.design.gearbox.orbit_elements_count() {
+                    commands.spawn((
+                        PartInstance {
+                            role: part.role,
+                            attach_role: None,
+                            planet_index: Some(k),
+                            winding_phase: None,
+                            magnet_pole: None,
+                        },
+                        Mesh3d(mesh_handle.clone()),
+                        MeshMaterial3d(mat_handle.clone()),
+                        Transform::default(),
+                    ));
+                }
+            } else {
                 commands.spawn((
                     PartInstance {
                         role: part.role,
                         attach_role: None,
-                        planet_index: Some(k),
+                        planet_index: Some(0),
                         winding_phase: None,
                         magnet_pole: None,
                     },
-                    Mesh3d(mesh_handle.clone()),
-                    MeshMaterial3d(mat_handle.clone()),
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(mat_handle),
                     Transform::default(),
                 ));
+                for (s_idx, sub) in part.submeshes.into_iter().enumerate() {
+                    let sub_mesh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
+                    let (s_rgba, s_met, s_rough) = sub.pbr;
+                    let sub_mat =
+                        materials.add(make_actuator_material(s_rgba, s_met, s_rough, false));
+                    commands.spawn((
+                        PartInstance {
+                            role: part.role,
+                            attach_role: None,
+                            planet_index: Some((s_idx + 1) as u32),
+                            winding_phase: None,
+                            magnet_pole: None,
+                        },
+                        Mesh3d(sub_mesh),
+                        MeshMaterial3d(sub_mat),
+                        Transform::default(),
+                    ));
+                }
             }
         } else if part.role == PartRole::CopperWindings {
             // 3 independent phase materials (U, V, W) so live 3-phase field animation works cleanly
             let m0 = meshes.add(part.mesh.to_bevy_mesh(34.0));
-            let mat0 = materials.add(make_actuator_material(
-                rgba,
-                metallic,
-                roughness,
-                false,
-                main_kind,
-                tex_on,
-            ));
+            let mat0 = materials.add(make_actuator_material(rgba, metallic, roughness, false));
             commands.spawn((
                 PartInstance {
                     role: PartRole::CopperWindings,
@@ -188,14 +204,8 @@ pub fn rebuild_assembly_meshes(
             for (idx, sub) in part.submeshes.into_iter().enumerate() {
                 let mh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
                 let (s_rgba, s_met, s_rough) = sub.pbr;
-                let math = materials.add(make_actuator_material(
-                    s_rgba,
-                    s_met,
-                    s_rough,
-                    false,
-                    sub_kind,
-                    tex_on,
-                ));
+                let math =
+                    materials.add(make_actuator_material(s_rgba, s_met, s_rough, false));
                 commands.spawn((
                     PartInstance {
                         role: PartRole::CopperWindings,
@@ -210,24 +220,10 @@ pub fn rebuild_assembly_meshes(
                 ));
             }
         } else if part.role == PartRole::MagnetPoles {
-            let north_mat = materials.add(make_actuator_material(
-                rgba,
-                metallic,
-                roughness,
-                false,
-                main_kind,
-                tex_on,
-            ));
+            let north_mat = materials.add(make_actuator_material(rgba, metallic, roughness, false));
             let south_mat = if let Some(sub) = part.submeshes.first() {
                 let (s_rgba, s_met, s_rough) = sub.pbr;
-                materials.add(make_actuator_material(
-                    s_rgba,
-                    s_met,
-                    s_rough,
-                    false,
-                    sub_kind,
-                    tex_on,
-                ))
+                materials.add(make_actuator_material(s_rgba, s_met, s_rough, false))
             } else {
                 north_mat.clone()
             };
@@ -294,8 +290,6 @@ pub fn rebuild_assembly_meshes(
                 metallic,
                 roughness,
                 is_xray_target,
-                main_kind,
-                tex_on,
             ));
             let main_attach = (part.role == PartRole::Fasteners).then_some(PartRole::PlanetCarrier);
             commands.spawn((
@@ -318,9 +312,7 @@ pub fn rebuild_assembly_meshes(
                     s_rgba,
                     s_met,
                     s_rough,
-                    false,
-                    sub_kind,
-                    tex_on,
+                    is_xray_target,
                 ));
                 let sub_attach = (part.role == PartRole::Fasteners).then_some(PartRole::RearEndbell);
                 commands.spawn((
@@ -350,39 +342,22 @@ pub fn rebuild_assembly_meshes(
 pub fn step_simulation_and_animate(
     time: Res<Time>,
     mut studio: ResMut<StudioState>,
-    mut prev_tex_on: Local<Option<bool>>,
     mut last_mesh_rev: Local<u64>,
-    mut materials: ResMut<Assets<ActuatorMaterial>>,
-    mut env_q: Query<&mut EnvironmentMapLight, With<WorldCamera>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut parts: Query<(
         &PartInstance,
-        &MeshMaterial3d<ActuatorMaterial>,
+        &MeshMaterial3d<StandardMaterial>,
         &mut Transform,
         &mut Visibility,
     )>,
 ) {
-    let tex_changed = prev_tex_on.is_none_or(|p| p != studio.realistic_textures);
-    if tex_changed {
-        let target_intensity = if studio.realistic_textures { 1.0 } else { 0.0 };
-        for (_, mat) in materials.iter_mut() {
-            mat.extension.params.intensity = target_intensity;
-        }
-        if let Ok(mut env_light) = env_q.single_mut() {
-            env_light.intensity = if studio.realistic_textures {
-                850.0
-            } else {
-                260.0
-            };
-        }
-        *prev_tex_on = Some(studio.realistic_textures);
-    }
     let mesh_just_rebuilt = *last_mesh_rev != studio.mesh_rev;
     if mesh_just_rebuilt {
         *last_mesh_rev = studio.mesh_rev;
     }
 
     let dt = time.delta_secs().min(0.05);
-    let mut update_winding_colors = mesh_just_rebuilt || tex_changed;
+    let mut update_winding_colors = mesh_just_rebuilt;
 
     let pose = if let Some(mut tr) = studio.reset_transition.take() {
         update_winding_colors = true;
@@ -414,7 +389,8 @@ pub fn step_simulation_and_animate(
             s.testbench
                 .step_with_summary(&s.design, &s.validation, &s.performance, dt);
         }
-        let motor_omega = studio.testbench.output_vel_rad_s * studio.design.gearbox.gear_ratio();
+        let motor_omega =
+            motor_angle_for_output_angle(&studio.design, studio.testbench.output_vel_rad_s);
         if studio.testbench.playing {
             update_winding_colors = true;
             let total_poles = (studio.design.motor.pole_pairs.clamp(6, 24) * 2) as f32;
@@ -457,7 +433,7 @@ pub fn step_simulation_and_animate(
 
         match motion_role {
             PartRole::SunGear => {
-                target_rot = Quat::from_rotation_y(pose.sun_angle_rad);
+                target_rot = Quat::from_rotation_y(pose.input_angle_rad);
             }
             PartRole::RotorBell => {
                 if !studio.cutaway {
@@ -486,23 +462,23 @@ pub fn step_simulation_and_animate(
                     let phase_sin =
                         (elec_angle - (ph as f32) * std::f32::consts::TAU / 3.0).sin();
                     let pulse = (0.5 + 0.5 * phase_sin) * drive_amp;
-                    mat.base.base_color = Color::srgb(
+                    mat.base_color = Color::srgb(
                         0.76 + 0.24 * pulse,
                         0.33 + 0.21 * pulse,
                         0.15 + 0.04 * pulse,
                     );
-                    mat.base.emissive = LinearRgba::rgb(0.38 * pulse, 0.14 * pulse, 0.02 * pulse);
+                    mat.emissive = LinearRgba::rgb(0.38 * pulse, 0.14 * pulse, 0.02 * pulse);
                 }
             }
             PartRole::PlanetGear => {
                 let idx = inst.planet_index.unwrap_or(0) as usize;
-                if let Some(p) = pose.planets.get(idx) {
+                if let Some(p) = pose.orbiting_elements.get(idx) {
                     target_pos = Vec3::new(p.x_mm * 0.001, explode_y_m, -p.y_mm * 0.001);
                     target_rot = Quat::from_rotation_y(p.world_spin_rad);
                 }
             }
             PartRole::PlanetCarrier => {
-                target_rot = Quat::from_rotation_y(pose.carrier_angle_rad);
+                target_rot = Quat::from_rotation_y(pose.output_angle_rad);
             }
             PartRole::RingHousing
             | PartRole::Bearings

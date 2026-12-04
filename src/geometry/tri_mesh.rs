@@ -158,8 +158,6 @@ impl TriMesh {
 
         let mut out_positions: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
         let mut out_normals: Vec<[f32; 3]> = Vec::with_capacity(self.positions.len() * 2);
-        let mut out_uv0: Vec<[f32; 2]> = Vec::with_capacity(self.positions.len() * 2);
-        let mut out_uv1: Vec<[f32; 2]> = Vec::with_capacity(self.positions.len() * 2);
         let mut out_indices: Vec<u32> = Vec::with_capacity(self.indices.len() * 3);
         let mut vert_cache: HashMap<(u32, [i16; 3]), u32> =
             HashMap::with_capacity(self.positions.len() * 2);
@@ -183,12 +181,9 @@ impl TriMesh {
                 let out_idx = *vert_cache.entry((v_idx, qn)).or_insert_with(|| {
                     let p_mm = self.positions[v_idx as usize];
                     let p = cad_to_bevy(p_mm);
-                    let r_mm = (p_mm[0] * p_mm[0] + p_mm[1] * p_mm[1]).sqrt();
                     let new_id = out_positions.len() as u32;
                     out_positions.push([p.x, p.y, p.z]);
                     out_normals.push([n.x, n.y, n.z]);
-                    out_uv0.push([p_mm[0], p_mm[1]]);
-                    out_uv1.push([p_mm[2], r_mm]);
                     new_id
                 });
                 out_indices.push(out_idx);
@@ -201,8 +196,6 @@ impl TriMesh {
         );
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv0);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, out_uv1);
         mesh.insert_indices(Indices::U32(out_indices));
         mesh
     }

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use crate::design::{ActuatorDesign, ValidationReport, validate_design};
 
 use super::analytics::{PerformanceSummary, analyze_performance};
-use super::kinematics::{PlanetaryPose, solve_planetary_kinematics};
+use super::kinematics::{AssemblyPose, motor_angle_for_output_angle, solve_assembly_kinematics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestbenchMode {
@@ -233,9 +233,9 @@ impl TestbenchState {
         }
     }
 
-    pub fn current_kinematic_pose(&self, design: &ActuatorDesign) -> PlanetaryPose {
-        let motor_angle = self.output_angle_rad * design.gearbox.gear_ratio();
-        solve_planetary_kinematics(design, motor_angle)
+    pub fn current_kinematic_pose(&self, design: &ActuatorDesign) -> AssemblyPose {
+        let motor_angle = motor_angle_for_output_angle(design, self.output_angle_rad);
+        solve_assembly_kinematics(design, motor_angle)
     }
 }
 
