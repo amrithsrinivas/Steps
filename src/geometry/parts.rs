@@ -415,7 +415,8 @@ pub fn build_assembly_with_report(
     let z_rear_brg_0 = env.z_rear_brg_0;
     let z_rear_brg_1 = env.z_rear_brg_1;
     let rear_brg_rz = bearing_race_profile(rear_brg_ir, rear_brg_or, z_rear_brg_0, z_rear_brg_1);
-    let rear_brg_mesh = revolve_profile_rz(&rear_brg_rz, 48, arc_deg);
+    // Keep Rear Rotor Bearing full 360 deg even in cutaway view so it sits intact inside the central bearing hub
+    let rear_brg_mesh = revolve_profile_rz(&rear_brg_rz, 48, 360.0);
 
     let bearing_pbr = ([0.36, 0.38, 0.42, 1.0], 0.82, 0.32);
     let mut bearing_submeshes: Vec<SubMesh> = vec![SubMesh::attached(
@@ -530,7 +531,7 @@ pub fn build_assembly_with_report(
         (clip_rear_out_r, z_rear_clip_1),
         (clip_rear_in_r, z_rear_clip_1),
     ];
-    let circlip_rear_mesh = revolve_profile_rz(&circlip_rear_rz, 40, 320.0_f32.min(arc_deg));
+    let circlip_rear_mesh = revolve_profile_rz(&circlip_rear_rz, 40, 320.0);
 
     // Planet pin DIN 6799 spring-steel E-clips on exposed +Z carrier pin tips (clear of PlanetGear faces)
     if let GearboxSpec::Planetary(g) = &design.gearbox {
@@ -561,6 +562,8 @@ pub fn build_assembly_with_report(
         }
     }
 
+    let eb_start_deg = 5.0_f32;
+    let eb_arc_deg = (arc_deg - 10.0).max(60.0);
     let mut endbell_fasteners_mesh = TriMesh::empty();
     let mnt_bolts = h.mounting_bolt_count.clamp(3, 12);
     let mnt_head_r = 0.5 * cots.housing_bolt.head_dia_mm;
@@ -568,12 +571,24 @@ pub fn build_assembly_with_report(
     let cb_depth_end = (cots.housing_bolt.head_height_mm * 0.65).min(h.flange_thickness_mm * 0.52);
     for k in 0..mnt_bolts {
         let a = std::f32::consts::TAU * (k as f32) / (mnt_bolts as f32);
-        if cutaway && a.to_degrees() > arc_deg - 10.0 {
+        let bx = mnt_bolt_pcd_r * a.cos();
+        let by = mnt_bolt_pcd_r * a.sin();
+        if cutaway
+            && !super::brep::hole_inside_cutaway_sector(
+                bx,
+                by,
+                0.5 * cots.housing_bolt.counterbore_dia_mm,
+                0.0,
+                0.5 * dims.endbell_od_mm,
+                eb_start_deg,
+                eb_arc_deg,
+            )
+        {
             continue;
         }
         let head = solid_socket_bolt(
-            mnt_bolt_pcd_r * a.cos(),
-            mnt_bolt_pcd_r * a.sin(),
+            bx,
+            by,
             mnt_head_r,
             z_endbell_bot + cb_depth_end - mnt_head_h,
             z_endbell_bot + cb_depth_end,
@@ -586,11 +601,21 @@ pub fn build_assembly_with_report(
     let dowel_offset_ang = std::f32::consts::PI / (mnt_bolts as f32);
     for d_idx in 0..2 {
         let a = dowel_offset_ang + (d_idx as f32) * std::f32::consts::PI;
-        if cutaway && a.to_degrees() > arc_deg - 8.0 {
-            continue;
-        }
         let dx = mnt_bolt_pcd_r * a.cos();
         let dy = mnt_bolt_pcd_r * a.sin();
+        if cutaway
+            && !super::brep::hole_inside_cutaway_sector(
+                dx,
+                dy,
+                dowel_r,
+                0.0,
+                0.5 * dims.endbell_od_mm,
+                eb_start_deg,
+                eb_arc_deg,
+            )
+        {
+            continue;
+        }
         let rear_pin = solid_cylinder(
             dx,
             dy,
@@ -605,16 +630,30 @@ pub fn build_assembly_with_report(
     let mut housing_fasteners_mesh = circlip_front_mesh;
     if let Some((pin_pcd_r, r_pin, pin_count)) = env.ring_insert_dowels {
         // Keep dowel ends flush within the RingGearInsert face width so they never clash into MainOutputBearing.
+        let ins_start_deg = 2.0_f32;
+        let ins_arc_deg = (arc_deg - 4.0).max(60.0);
         let pin_z0 = gb.z_gear_bot + 0.15;
         let pin_z1 = (gb.z_gear_top - 0.15).max(pin_z0 + 1.0);
         for k in 0..pin_count {
             let a = std::f32::consts::TAU * (k as f32) / (pin_count as f32);
-            if cutaway && a.to_degrees() > arc_deg - 8.0 {
+            let px = pin_pcd_r * a.cos();
+            let py = pin_pcd_r * a.sin();
+            if cutaway
+                && !super::brep::hole_inside_cutaway_sector(
+                    px,
+                    py,
+                    r_pin,
+                    0.0,
+                    env.insert_or,
+                    ins_start_deg,
+                    ins_arc_deg,
+                )
+            {
                 continue;
             }
             let r_pin_mesh = solid_cylinder(
-                pin_pcd_r * a.cos(),
-                pin_pcd_r * a.sin(),
+                px,
+                py,
                 r_pin,
                 pin_z0,
                 pin_z1,
@@ -851,9 +890,57 @@ pub fn build_assembly_with_report(
     };
 
     let endbell_mesh = if cutaway {
-        let eb_arc = (arc_deg - 10.0).max(60.0);
-        let mut eb = revolve_profile_rz(&endbell_full_rz, 64, eb_arc);
-        rotate_mesh_z(&mut eb, 5.0_f32.to_radians());
+        let eb_flange = endbell_unified
+            .flange_segments_for_mesh
+            .first()
+            .map(|fl| {
+                fl.to_cutaway_tri_mesh(
+                    hub_brg_or as f64,
+                    end_or as f64,
+                    eb_start_deg as f64,
+                    eb_arc_deg as f64,
+                    64,
+                )
+            })
+            .unwrap_or_else(TriMesh::empty);
+        let mut eb = eb_flange;
+        if let Some(tower_rev) = endbell_unified.mesh_only_revolutions.first() {
+            let tower_rz_f32: Vec<(f32, f32)> = tower_rev
+                .rz_profile_mm
+                .iter()
+                .map(|&[r, z]| (r as f32, z as f32))
+                .collect();
+            let mut tower_cut = revolve_profile_rz(&tower_rz_f32, 48, eb_arc_deg);
+            rotate_mesh_z(&mut tower_cut, eb_start_deg.to_radians());
+            eb.append_translated(&tower_cut, [0.0, 0.0, 0.0]);
+        }
+        for b in &endbell_unified.bosses {
+            let cx = b.cx_mm as f32;
+            let cy = b.cy_mm as f32;
+            let o_r = (b.outer_r_mm as f32).max(0.5);
+            if super::brep::hole_inside_cutaway_sector(
+                cx,
+                cy,
+                o_r,
+                hub_brg_or,
+                end_or,
+                eb_start_deg,
+                eb_arc_deg,
+            ) {
+                let i_r = (b.hole_r_mm as f32).max(0.25).min(o_r - 0.25);
+                let z0 = b.z_base_mm.min(b.z_top_mm) as f32;
+                let z1 = b.z_base_mm.max(b.z_top_mm) as f32;
+                let bm = crate::geometry::extrude::extrude_annular_contour(
+                    &crate::geometry::extrude::circle_contour(o_r, b.segments),
+                    &crate::geometry::extrude::circle_contour(i_r, b.segments.max(12)),
+                    z0,
+                    z1,
+                    0.0,
+                    1,
+                );
+                eb.append_translated(&bm, [cx, cy, 0.0]);
+            }
+        }
         eb
     } else {
         endbell_unified.to_tri_mesh(0.0, 0.0)
@@ -1459,6 +1546,32 @@ mod tests {
         assert!(
             matches!(bevy_mesh.indices(), Some(bevy::mesh::Indices::U16(_))),
             "Parts with <= 65535 vertices must use compact Indices::U16"
+        );
+
+        // 6. Cutaway RotorBell & attached central bearing/coupler hardware stay 360 deg so the bell
+        //    spins through the static GPU section cut while its central bearing/coupler hub remains whole.
+        let full_rotor = asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::RotorBell)
+            .unwrap();
+        let cut_asm = build_assembly(&d, true);
+        let cut_rotor = cut_asm
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::RotorBell)
+            .unwrap();
+        assert_eq!(
+            full_rotor.mesh.indices.len(),
+            cut_rotor.mesh.indices.len(),
+            "RotorBell keeps full 360-deg geometry for live GPU section clipping"
+        );
+        let rep_qdd = validate_design(&d);
+        let keep_hub_r = crate::geometry::rotor_keep_hub_radius_mm(&d, &rep_qdd.cots);
+        assert!(
+            keep_hub_r >= 0.5 * rep_qdd.cots.rotor_bearing.od_mm
+                && keep_hub_r < rep_qdd.envelope.mag_ir,
+            "rotor_keep_hub_radius_mm ({keep_hub_r:.2}) must enclose rotor bearing OD & stay inside mag_ir"
         );
     }
 }

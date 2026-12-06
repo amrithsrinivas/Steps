@@ -20,6 +20,7 @@ pub use brep::{
     HoleFeature2D, PartCadSpec, RevolvedCadPart, StackedExtrusionsSolid, UnifiedRevolvedPart,
 };
 pub use gearbox::{cycloidal_disc_cad_part, front_circlip_groove_r};
+pub use motor::rotor_keep_hub_radius_mm;
 pub use parts::{
     BuildOptions, GeneratedAssembly, GeneratedPart, PartRole, PbrSurface, SubMesh, build_assembly,
     build_assembly_with_report, material_pbr_and_hex, part_fab_method_for_role,

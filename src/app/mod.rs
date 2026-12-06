@@ -48,7 +48,8 @@ fn configure_egui_theme_startup(
 }
 
 pub fn run() {
-    App::new()
+    let mut app = App::new();
+    app
         // Warm Chalk #F4F3EE background matching the Teenage Engineering instrument canvas
         .insert_resource(ClearColor(Color::srgb(0.957, 0.953, 0.933)))
         .insert_resource(WinitSettings::desktop_app())
@@ -77,8 +78,9 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(EguiPlugin::default())
-        .add_systems(Startup, setup_scene.before(EguiStartupSet::InitContexts))
+        .add_plugins(EguiPlugin::default());
+    material::register_section_cut_material(&mut app);
+    app.add_systems(Startup, setup_scene.before(EguiStartupSet::InitContexts))
         .add_systems(
             Startup,
             configure_egui_theme_startup.after(EguiStartupSet::InitContexts),

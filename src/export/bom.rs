@@ -424,6 +424,10 @@ pub fn format_cots_bom_csv_with_report(
         align_pin_unit_g,
         "Concentric indexing between barrel, endbell & insert",
     );
+    let pin_mating = match &design.gearbox {
+        GearboxSpec::Cycloidal(_) => "Engages cycloidal disc output holes".to_owned(),
+        GearboxSpec::Planetary(_) => format!("Mates with {} bore", cots.planet_or_cam_bearing.sku),
+    };
     row(
         "Dowel Pin",
         pin_role,
@@ -437,7 +441,7 @@ pub fn format_cots_bom_csv_with_report(
             cots.planet_or_output_pin.diameter_mm
         ),
         carrier_pin_unit_g,
-        &format!("Mates with {} bore", cots.planet_or_cam_bearing.sku),
+        &pin_mating,
     );
     if let GearboxSpec::Cycloidal(c) = &design.gearbox {
         let roller_len = c.total_stack_width_mm() - 0.2;
@@ -898,9 +902,9 @@ pub fn format_assembly_instructions_md_with_report(
         md,
         "- **DFM Check Status:** {}",
         if report.dfm_ready {
-            "PASS (Manufacturing Ready)"
+            "PASS (Implemented DFM Checks)"
         } else {
-            "WARNING — Inspect Open Issues"
+            "FAIL — Inspect Open DFM Issues"
         }
     );
     let _ = writeln!(md, "\n## 1. Pre-Assembly Part Preparation");

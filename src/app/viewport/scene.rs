@@ -15,12 +15,19 @@ use crate::geometry::{
     BuildOptions, PartRole, PbrSurface, build_assembly_with_report, material_pbr_and_hex,
 };
 
-use super::super::material::{build_studio_env_map, make_actuator_material};
+use super::super::material::{
+    ActuatorSectionMaterial, SectionCutSpec, build_studio_env_map, make_actuator_material,
+};
 use super::super::state::{CameraRig, PartInstance, StudioState, WorldCamera};
 
-type MaterialCacheKey = ([u16; 4], u16, u16, bool, i16);
+type MaterialCacheKey = ([u16; 4], u16, u16, bool, i16, bool);
 
-fn quantize_mat_key(pbr: PbrSurface, xray: bool, depth_bias_steps: i16) -> MaterialCacheKey {
+fn quantize_mat_key(
+    pbr: PbrSurface,
+    xray: bool,
+    depth_bias_steps: i16,
+    section_cut_enabled: bool,
+) -> MaterialCacheKey {
     let (rgba, met, rough) = pbr;
     let q = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as u16;
     (
@@ -29,6 +36,7 @@ fn quantize_mat_key(pbr: PbrSurface, xray: bool, depth_bias_steps: i16) -> Mater
         q(rough),
         xray,
         depth_bias_steps,
+        section_cut_enabled,
     )
 }
 
@@ -63,8 +71,8 @@ fn structural_pbr_for_role(design: &ActuatorDesign, role: PartRole) -> Option<Pb
     };
     Some(material_pbr_and_hex(preset, role).0)
 }
-/// True for interior occluded subassemblies that never cast meaningful outer silhouette shadows.
-fn is_interior_non_shadow_caster(role: PartRole, orbit_index: Option<u32>) -> bool {
+/// True for interior occluded subassemblies or section-clipped rotor shells that should not cast shadows.
+fn is_interior_non_shadow_caster(role: PartRole, orbit_index: Option<u32>, cutaway: bool) -> bool {
     matches!(
         role,
         PartRole::DriverBoard
@@ -72,6 +80,7 @@ fn is_interior_non_shadow_caster(role: PartRole, orbit_index: Option<u32>) -> bo
             | PartRole::MagnetPoles
             | PartRole::Fasteners
     ) || (role == PartRole::Bearings && orbit_index.is_some())
+        || (cutaway && role == PartRole::RotorBell)
 }
 
 pub fn setup_scene(
@@ -155,22 +164,23 @@ pub fn setup_scene(
 }
 
 fn get_or_add_mat(
-    mat_cache: &mut HashMap<MaterialCacheKey, Handle<StandardMaterial>>,
-    materials: &mut Assets<StandardMaterial>,
+    mat_cache: &mut HashMap<MaterialCacheKey, Handle<ActuatorSectionMaterial>>,
+    materials: &mut Assets<ActuatorSectionMaterial>,
     pbr: PbrSurface,
     xray: bool,
     bias_step: i16,
-) -> Handle<StandardMaterial> {
+    section_cut: SectionCutSpec,
+) -> Handle<ActuatorSectionMaterial> {
     // Opaque materials never apply depth_bias, so normalize bias_step to 0 to maximize sharing
     // across identical opaque PBR surfaces (e.g. RingHousing & RearEndbell).
     let effective_step = if xray { bias_step } else { 0 };
-    let key = quantize_mat_key(pbr, xray, effective_step);
+    let key = quantize_mat_key(pbr, xray, effective_step, section_cut.enabled);
     mat_cache
         .entry(key)
         .or_insert_with(|| {
-            let mut mat = make_actuator_material(pbr.0, pbr.1, pbr.2, xray);
+            let mut mat = make_actuator_material(pbr.0, pbr.1, pbr.2, xray, section_cut);
             if xray {
-                mat.depth_bias = xray_depth_bias_for_step(effective_step);
+                mat.base.depth_bias = xray_depth_bias_for_step(effective_step);
             }
             materials.add(mat)
         })
@@ -184,7 +194,7 @@ pub fn rebuild_assembly_meshes(
     mut studio: ResMut<StudioState>,
     existing: Query<Entity, With<PartInstance>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<ActuatorSectionMaterial>>,
     mut drag_accum_s: Local<f32>,
 ) {
     if studio.loading_frames > 1 {
@@ -236,8 +246,10 @@ pub fn rebuild_assembly_meshes(
         BuildOptions::VIEWPORT
     };
     let asm = build_assembly_with_report(&studio.design, &studio.validation, studio.cutaway, opts);
+    let rotor_section_cut =
+        SectionCutSpec::for_rotor(&studio.design, &studio.validation.cots, studio.cutaway);
 
-    let mut mat_cache: HashMap<MaterialCacheKey, Handle<StandardMaterial>> =
+    let mut mat_cache: HashMap<MaterialCacheKey, Handle<ActuatorSectionMaterial>> =
         HashMap::with_capacity(24);
 
     for part in asm.parts {
@@ -253,10 +265,22 @@ pub fn rebuild_assembly_meshes(
             active_pbr.0[3] = a;
         }
         let bias_step = xray_meta.map(|(_, _, s)| s).unwrap_or(0);
+        let part_section_cut = if part.role == PartRole::RotorBell {
+            rotor_section_cut
+        } else {
+            SectionCutSpec::disabled()
+        };
 
         if part.role == PartRole::PlanetGear {
             let mesh_handle = meshes.add(part.mesh.to_bevy_mesh(34.0));
-            let mat_handle = get_or_add_mat(&mut mat_cache, &mut materials, base_pbr, false, 0);
+            let mat_handle = get_or_add_mat(
+                &mut mat_cache,
+                &mut materials,
+                base_pbr,
+                false,
+                0,
+                SectionCutSpec::disabled(),
+            );
             if part.submeshes.is_empty() {
                 for k in 0..studio.design.gearbox.orbit_elements_count() {
                     commands.spawn((
@@ -293,8 +317,14 @@ pub fn rebuild_assembly_meshes(
                 ));
                 for (s_idx, sub) in part.submeshes.into_iter().enumerate() {
                     let sub_mesh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
-                    let sub_mat =
-                        get_or_add_mat(&mut mat_cache, &mut materials, sub.pbr, false, 0);
+                    let sub_mat = get_or_add_mat(
+                        &mut mat_cache,
+                        &mut materials,
+                        sub.pbr,
+                        false,
+                        0,
+                        SectionCutSpec::disabled(),
+                    );
                     commands.spawn((
                         PartInstance {
                             role: part.role,
@@ -316,7 +346,11 @@ pub fn rebuild_assembly_meshes(
             // 3 independent phase materials (U, V, W) so live 3-phase field animation works cleanly
             let m0 = meshes.add(part.mesh.to_bevy_mesh(34.0));
             let mat0 = materials.add(make_actuator_material(
-                base_pbr.0, base_pbr.1, base_pbr.2, false,
+                base_pbr.0,
+                base_pbr.1,
+                base_pbr.2,
+                false,
+                SectionCutSpec::disabled(),
             ));
             commands.spawn((
                 PartInstance {
@@ -337,7 +371,11 @@ pub fn rebuild_assembly_meshes(
             for (idx, sub) in part.submeshes.into_iter().enumerate() {
                 let mh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
                 let math = materials.add(make_actuator_material(
-                    sub.pbr.0, sub.pbr.1, sub.pbr.2, false,
+                    sub.pbr.0,
+                    sub.pbr.1,
+                    sub.pbr.2,
+                    false,
+                    SectionCutSpec::disabled(),
                 ));
                 commands.spawn((
                     PartInstance {
@@ -358,7 +396,14 @@ pub fn rebuild_assembly_meshes(
             }
         } else if part.role == PartRole::MagnetPoles {
             // Always use the 2 batched North/South meshes (both full & cutaway modes: 2 draw calls instead of 12–48!)
-            let north_mat = get_or_add_mat(&mut mat_cache, &mut materials, base_pbr, false, 0);
+            let north_mat = get_or_add_mat(
+                &mut mat_cache,
+                &mut materials,
+                base_pbr,
+                false,
+                0,
+                SectionCutSpec::disabled(),
+            );
             let north_mesh = meshes.add(part.mesh.to_bevy_mesh(34.0));
             commands.spawn((
                 PartInstance {
@@ -377,7 +422,14 @@ pub fn rebuild_assembly_meshes(
                 NotShadowCaster,
             ));
             if let Some(sub) = part.submeshes.into_iter().next() {
-                let south_mat = get_or_add_mat(&mut mat_cache, &mut materials, sub.pbr, false, 0);
+                let south_mat = get_or_add_mat(
+                    &mut mat_cache,
+                    &mut materials,
+                    sub.pbr,
+                    false,
+                    0,
+                    SectionCutSpec::disabled(),
+                );
                 let south_mesh = meshes.add(sub.mesh.to_bevy_mesh(34.0));
                 commands.spawn((
                     PartInstance {
@@ -404,9 +456,11 @@ pub fn rebuild_assembly_meshes(
                 active_pbr,
                 is_xray_active,
                 bias_step,
+                part_section_cut,
             );
             let main_attach = (part.role == PartRole::Fasteners).then_some(PartRole::PlanetCarrier);
-            let no_shadow = is_xray_active || is_interior_non_shadow_caster(part.role, None);
+            let no_shadow =
+                is_xray_active || is_interior_non_shadow_caster(part.role, None, studio.cutaway);
             let mut entity_cmd = commands.spawn((
                 PartInstance {
                     role: part.role,
@@ -454,15 +508,21 @@ pub fn rebuild_assembly_meshes(
                 {
                     sub_active_pbr.0[3] = a;
                 }
+                let sub_section_cut = if sub.xray_shell {
+                    part_section_cut
+                } else {
+                    SectionCutSpec::disabled()
+                };
                 let sec_mat = get_or_add_mat(
                     &mut mat_cache,
                     &mut materials,
                     sub_active_pbr,
                     sub_xray_active,
                     sub_bias_step,
+                    sub_section_cut,
                 );
-                let sub_no_shadow =
-                    sub_xray_active || is_interior_non_shadow_caster(part.role, sub.orbit_index);
+                let sub_no_shadow = sub_xray_active
+                    || is_interior_non_shadow_caster(part.role, sub.orbit_index, studio.cutaway);
                 let mut sub_cmd = commands.spawn((
                     PartInstance {
                         role: part.role,
@@ -499,11 +559,11 @@ pub fn rebuild_assembly_meshes(
 pub fn sync_material_overrides(
     mut commands: Commands,
     mut studio: ResMut<StudioState>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<ActuatorSectionMaterial>>,
     mut query: Query<(
         Entity,
         &mut PartInstance,
-        &mut MeshMaterial3d<StandardMaterial>,
+        &mut MeshMaterial3d<ActuatorSectionMaterial>,
     )>,
 ) {
     if !studio.material_dirty {
@@ -511,7 +571,9 @@ pub fn sync_material_overrides(
     }
     studio.material_dirty = false;
 
-    let mut mat_cache: HashMap<MaterialCacheKey, Handle<StandardMaterial>> =
+    let rotor_section_cut =
+        SectionCutSpec::for_rotor(&studio.design, &studio.validation.cots, studio.cutaway);
+    let mut mat_cache: HashMap<MaterialCacheKey, Handle<ActuatorSectionMaterial>> =
         HashMap::with_capacity(16);
 
     for (entity, mut inst, mut mat_handle) in &mut query {
@@ -532,19 +594,26 @@ pub fn sync_material_overrides(
         if is_xray && let Some(alpha) = inst.xray_alpha {
             pbr.0[3] = alpha;
         }
+        let section_cut = if inst.role == PartRole::RotorBell {
+            rotor_section_cut
+        } else {
+            SectionCutSpec::disabled()
+        };
         let next_handle = get_or_add_mat(
             &mut mat_cache,
             &mut materials,
             pbr,
             is_xray,
             inst.xray_bias_step,
+            section_cut,
         );
         mat_handle.0 = next_handle;
 
         if inst.xray_alpha.is_some() {
             if is_xray {
                 commands.entity(entity).insert(NotShadowCaster);
-            } else if !is_interior_non_shadow_caster(inst.role, inst.planet_index) {
+            } else if !is_interior_non_shadow_caster(inst.role, inst.planet_index, studio.cutaway)
+            {
                 commands.entity(entity).remove::<NotShadowCaster>();
             }
         }

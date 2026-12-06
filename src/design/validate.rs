@@ -539,7 +539,9 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
         let wall = (insert_or - ring_inner_lim).max(0.0);
         if wall >= 2.2 {
             let pin_pcd_r = 0.5 * (ring_inner_lim + insert_or);
-            let pin_r = (0.5 * cots.dowel_pin.diameter_mm).min(wall * 0.32).max(0.75);
+            let pin_r = (0.5 * cots.dowel_pin.diameter_mm)
+                .min(wall * 0.32)
+                .max(0.75);
             let pin_cnt = h.mounting_bolt_count.clamp(4, 12);
             Some((pin_pcd_r, pin_r, pin_cnt))
         } else {
@@ -1242,7 +1244,7 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     }
 
     let dfm_ready = !issues.iter().any(|i| i.severity == IssueSeverity::Error);
-    let mass = estimate_mass_breakdown(design, &dims, &cots);
+    let mass = estimate_mass_breakdown(design, &dims, &cots, &emag);
 
     ValidationReport {
         issues,
@@ -1271,6 +1273,7 @@ fn estimate_mass_breakdown(
     design: &ActuatorDesign,
     dims: &DerivedDimensions,
     cots: &ResolvedCotsBom,
+    emag: &super::emag::EmagAnalysis,
 ) -> MassBreakdown {
     let m = &design.motor;
     let h = &design.housing;
@@ -1443,12 +1446,10 @@ fn estimate_mass_breakdown(
         let mg_g = kit.mass_g * 0.12;
         (st_g, wi_g, rb_g, mg_g)
     } else {
-        let (core_fill, copper_fill) = m.stator_topology.core_and_copper_fill();
+        let (core_fill, _) = m.stator_topology.core_and_copper_fill();
         let stator_vol = annulus_volume_cm3(m.stator_od_mm, m.stator_id_mm, m.stator_height_mm);
         let st_g = stator_vol * (core_fill * 7.65);
-        let overhang_factor =
-            1.0 + (m.stator_topology.axial_overhang_mm() * 1.4) / m.stator_height_mm.max(4.0);
-        let wi_g = stator_vol * (copper_fill * 8.96 * overhang_factor);
+        let wi_g = emag.bare_copper_mass_g;
 
         let bell_h = m.rotor_bell_height_mm();
         let bore_in = design.gearbox.input_bore_mm();

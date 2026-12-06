@@ -285,6 +285,29 @@ pub fn rotor_coupler_layout(
     }
 }
 
+/// Radius (mm) of the central `RotorBell` bearing & coupler mounting hub preserved `360°`
+/// unclipped in cutaway view so shaft bearings, circlips, and coupler bolts remain whole.
+pub fn rotor_keep_hub_radius_mm(design: &ActuatorDesign, cots: &ResolvedCotsBom) -> f32 {
+    let m = &design.motor;
+    let mag_ir = (0.5 * m.stator_od_mm + 0.65).max(4.0);
+    let hub_ir = (0.5 * design.gearbox.input_bore_mm()).clamp(1.5, mag_ir - 3.5);
+    let shaft_brg_r = (0.5 * cots.rotor_bearing.bore_mm - 0.08).max(hub_ir + 0.85);
+    let shaft_sh_r = (shaft_brg_r + cots.rotor_bearing.shoulder_min_radial_mm)
+        .min(0.5 * cots.rotor_bearing.od_mm - 0.8)
+        .max(shaft_brg_r + 0.45);
+    let min_brg_hub = (0.5 * cots.rotor_bearing.od_mm).max(shaft_sh_r) + 1.4;
+    let coupler_outer = match rotor_coupler_layout(design, cots) {
+        Some((cr, sr, pr)) => {
+            cr + sr
+                .max(pr)
+                .max(0.5 * cots.coupler_screw.head_dia_mm)
+                + 1.4
+        }
+        None => min_brg_hub,
+    };
+    coupler_outer.max(min_brg_hub).min(mag_ir - 1.2)
+}
+
 /// Build the BLDC stator lamination core (+ insulating bobbin SubMesh), multi-layer copper windings,
 /// CNC-turned rotor bell (+ retaining trim ring), and breadloaf NdFeB magnet array.
 pub fn build_motor_subassembly(
@@ -293,7 +316,7 @@ pub fn build_motor_subassembly(
     env: &crate::design::ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     cutaway: bool,
-    arc_deg: f32,
+    _arc_deg: f32,
     include_cad_specs: bool,
 ) -> MotorBuildOutput {
     let m = &design.motor;
@@ -504,6 +527,7 @@ pub fn build_motor_subassembly(
     let z_sh_step = z_rear_brg_1 + 0.08;
 
     // Torque-coupling bolt circle & cooling/balance vent layout on +Z rotor drive floor
+    // Always keep all 360-deg fasteners & holes since RotorBell spins continuously past the static section plane.
     let coupler_layout = rotor_coupler_layout(design, cots);
     let (coupler_r, has_coupler_bolts, coupler_bolt_r, coupler_pin_r) = match coupler_layout {
         Some((cr, sr, pr)) => (cr, true, sr, pr),
@@ -520,6 +544,9 @@ pub fn build_motor_subassembly(
     let mut floor_cad_holes = Vec::new();
     let mut coupler_bolts_mesh = TriMesh::empty();
     if has_coupler_bolts {
+        let head_r = 0.5 * cots.coupler_screw.head_dia_mm;
+        let shank_r = (coupler_bolt_r * 0.85).max(0.45);
+        let shank_z1 = floor_z1.min(env.z_gear_bot - 0.12).max(floor_z0 + 0.2);
         for k in 0..4 {
             let a = (k as f32) * std::f32::consts::FRAC_PI_2;
             let cx = coupler_r * a.cos();
@@ -535,13 +562,15 @@ pub fn build_motor_subassembly(
             let s_bolt = solid_socket_bolt(
                 cx,
                 cy,
-                0.5 * cots.coupler_screw.head_dia_mm,
+                head_r,
                 floor_z0 - cots.coupler_screw.head_height_mm.min(1.8),
                 floor_z0 - 0.02,
                 false,
                 14,
             );
+            let s_shank = solid_cylinder(cx, cy, shank_r, floor_z0 - 0.04, shank_z1, 12);
             coupler_bolts_mesh.append_translated(&s_bolt, [0.0, 0.0, 0.0]);
+            coupler_bolts_mesh.append_translated(&s_shank, [0.0, 0.0, 0.0]);
         }
         // 2x DIN 6325 shear dowel pins linking RotorBell <-> Sun/Cam drive hub strictly below z_gear_bot
         let d_pin_z1 = (env.z_gear_bot - 0.15).max(floor_z1 + 0.15);
@@ -744,15 +773,10 @@ pub fn build_motor_subassembly(
         segments: 72,
     };
 
-    let rotor_mesh = if cutaway {
-        // Stagger RotorBell slightly proud (-3 deg .. +6 deg) of bearing & housing cutaway planes so no coplanar Z-fighting occurs
-        let rotor_arc = (arc_deg + 6.0).min(350.0);
-        let mut m_cut = revolve_profile_rz(&rotor_full_rz, 72, rotor_arc);
-        super::parts::rotate_mesh_z(&mut m_cut, (-3.0_f32).to_radians());
-        m_cut
-    } else {
-        rotor_unified.to_tri_mesh(0.0, 0.0)
-    };
+    // Always keep full 360-deg RotorBell & Balance Collar geometry so the spinning rotor bell moves
+    // seamlessly through the GPU static world-space cutaway window in cutaway view.
+    let _ = cutaway;
+    let rotor_mesh = rotor_unified.to_tri_mesh(0.0, 0.0);
 
     let rotor_cad = if include_cad_specs {
         Some(PartCadSpec::unified(rotor_unified, Vec::new()))
@@ -767,14 +791,7 @@ pub fn build_motor_subassembly(
         (bell_or - 0.55, z_motor_bot + 0.50),
         (bell_ir + 0.30, z_motor_bot + 0.50),
     ];
-    let mut collar_mesh = if cutaway {
-        let mut cm = revolve_profile_rz(&collar_rz, 72, (arc_deg + 6.0).min(350.0));
-        super::parts::rotate_mesh_z(&mut cm, (-3.0_f32).to_radians());
-        cm
-    } else {
-        revolve_profile_rz(&collar_rz, 72, arc_deg)
-    };
-    let _ = &mut collar_mesh;
+    let collar_mesh = revolve_profile_rz(&collar_rz, 72, 360.0);
 
     // Sintered N52SH Block Magnets (standard commodity sizes) or Breadloaf Arcs
     let poles = (m.pole_pairs.clamp(6, 24) * 2) as usize;

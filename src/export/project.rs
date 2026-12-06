@@ -241,7 +241,8 @@ pub fn format_spec_markdown_with_report(
         ## Motor & Performance ({:.1} V Bus, {})\n\
         - Stator: {:.1} mm OD x {:.1} mm ID x {:.1} mm H ({}N{}P, k_w={:.3})\n\
         - Kv: {:.1} RPM/V | Kt (motor): {:.4} Nm/A | Kt (output): {:.3} Nm/A\n\
-        - Continuous Output Torque: **{:.2} Nm** @ {:.1} A (Steady Temp: {:.1} C)\n\
+        - Predicted Continuous Stall Torque (copper-only thermal model): **{:.2} Nm** @ {:.1} A\n\
+        - Configured Continuous Current: {:.1} A | Predicted Winding Temperature at Configured Current: {:.1} C ({:.1} C ambient, {:.1} C winding limit)\n\
         - Peak Output Torque: **{:.2} Nm** @ {:.1} A\n\
         - No-Load Speed: **{:.1} RPM** ({:.1} rad/s)\n\
         - Estimated Efficiency: {:.1}% | {}: {:.2}x\n\n\
@@ -264,8 +265,11 @@ pub fn format_spec_markdown_with_report(
         perf.kt_motor_nm_per_a,
         perf.kt_output_nm_per_a,
         perf.cont_output_torque_nm,
+        perf.continuous_rating_current_a,
         m.cont_current_a,
         perf.steady_state_temp_c,
+        perf.ambient_temp_c,
+        m.winding_max_temp_c,
         perf.peak_output_torque_nm,
         m.peak_current_a,
         perf.no_load_output_rpm,

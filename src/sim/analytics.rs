@@ -16,6 +16,8 @@ pub struct PerformanceSummary {
     pub kt_motor_nm_per_a: f32,
     pub kt_output_nm_per_a: f32,
     pub cont_output_torque_nm: f32,
+    pub continuous_rating_current_a: f32,
+    pub ambient_temp_c: f32,
     pub peak_output_torque_nm: f32,
     pub no_load_output_rpm: f32,
     pub no_load_output_rad_s: f32,
@@ -153,7 +155,6 @@ pub fn analyze_performance_with_report(
     };
 
     let kt_output = kt_motor * ratio * efficiency;
-    let cont_output_torque_nm = m.cont_current_a * kt_output;
     let peak_output_torque_nm = m.peak_current_a * kt_output;
 
     // Exact SVPWM no-load speed: omega_0 = (sqrt(3)/2) * V_bus / K_t == K_v * V_bus * 2*pi/60
@@ -181,8 +182,18 @@ pub fn analyze_performance_with_report(
 
     // Torque-speed envelope (48 samples from 0 -> no_load_output_rpm) using exact SVPWM voltage circle
     // with synchronous reactance p*omega*L_ph and hot winding temperature for continuous / warm for peak.
-    let t_curve_cont = steady_state_temp_c.clamp(ambient_temp_c, m.winding_max_temp_c.max(80.0));
-    let t_curve_peak = (0.5 * (ambient_temp_c + t_curve_cont)).clamp(20.0, m.winding_max_temp_c);
+    let limit_temp_c = m.winding_max_temp_c;
+    let thermal_current_a = ((limit_temp_c - ambient_temp_c).max(0.0)
+        / (1.5 * r_th * m.phase_resistance_at_temp_c(limit_temp_c)))
+    .sqrt();
+    let t_curve_cont = steady_state_temp_c.min(limit_temp_c).max(ambient_temp_c);
+    let continuous_rating_current_a = m
+        .cont_current_a
+        .max(0.0)
+        .min(thermal_current_a)
+        .min(m.max_motoring_iq_a(0.0, t_curve_cont));
+    let cont_output_torque_nm = continuous_rating_current_a * kt_output;
+    let t_curve_peak = (0.5 * (ambient_temp_c + t_curve_cont)).min(limit_temp_c);
     let samples = 48;
     let mut torque_speed_curve = Vec::with_capacity(samples + 1);
     for k in 0..=samples {
@@ -191,7 +202,7 @@ pub fn analyze_performance_with_report(
         let motor_omega = (out_rpm * ratio) * std::f32::consts::TAU / 60.0;
         let i_vlim_cont = m.max_motoring_iq_a(motor_omega, t_curve_cont);
         let i_vlim_peak = m.max_motoring_iq_a(motor_omega, t_curve_peak);
-        let i_cont = m.cont_current_a.min(i_vlim_cont);
+        let i_cont = continuous_rating_current_a.min(i_vlim_cont);
         let i_peak = m.peak_current_a.min(i_vlim_peak);
         torque_speed_curve.push(TorqueSpeedPoint {
             output_rpm: out_rpm,
@@ -206,6 +217,8 @@ pub fn analyze_performance_with_report(
         kt_motor_nm_per_a: kt_motor,
         kt_output_nm_per_a: kt_output,
         cont_output_torque_nm,
+        continuous_rating_current_a,
+        ambient_temp_c,
         peak_output_torque_nm,
         no_load_output_rpm,
         no_load_output_rad_s,
@@ -259,6 +272,27 @@ mod tests {
         d.motor.thermal_resistance_c_per_w = 3.0;
         let perf_run = analyze_performance(&d, 25.0);
         assert!(perf_run.thermal_runaway);
+    }
+
+    #[test]
+    fn continuous_rating_is_derated_at_winding_limit() {
+        let mut design = DesignPreset::Qdd36R8.build();
+        design.motor.auto_sync_emag = false;
+        design.motor.phase_resistance_ohm = 0.020;
+        design.motor.thermal_resistance_c_per_w = 1.72;
+        design.motor.cont_current_a = 43.8;
+        design.motor.winding_max_temp_c = 125.0;
+        let perf = analyze_performance(&design, 40.0);
+        assert!((perf.steady_state_temp_c - 214.76).abs() < 0.02);
+        assert!((perf.continuous_rating_current_a - 34.148).abs() < 0.002);
+        assert_eq!(
+            perf.torque_speed_curve[0].cont_torque_nm,
+            perf.cont_output_torque_nm
+        );
+        assert_eq!(
+            analyze_performance(&design, 125.0).cont_output_torque_nm,
+            0.0
+        );
     }
 
     #[test]

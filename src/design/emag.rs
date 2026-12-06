@@ -121,6 +121,7 @@ pub struct EmagAnalysis {
     pub slot_area_mm2: f32,
     pub mean_turn_length_mm: f32,
     pub wire_length_total_m: f32,
+    pub bare_copper_mass_g: f32,
     pub airgap_flux_b_t: f32,
     pub tooth_flux_b_t: f32,
     pub stator_yoke_flux_b_t: f32,
@@ -526,6 +527,7 @@ pub fn analyze_stator_emag(design: &ActuatorDesign) -> EmagAnalysis {
         slot_area_mm2: single_slot_area,
         mean_turn_length_mm: mlt_mm,
         wire_length_total_m,
+        bare_copper_mass_g: cu_mass_g,
         airgap_flux_b_t,
         tooth_flux_b_t,
         stator_yoke_flux_b_t,
@@ -772,6 +774,30 @@ pub fn synthesize_from_requirements(req: &TargetRequirements) -> ActuatorDesign 
 mod tests {
     use super::*;
     use crate::design::{DesignPreset, validate_design};
+
+    #[test]
+    fn custom_winding_mass_matches_physical_conductor_volume() {
+        for (preset, turns, paths) in [
+            (DesignPreset::Qdd24R6, 6, 1),
+            (DesignPreset::Qdd24R6, 20, 2),
+            (DesignPreset::Qdd36R8, 8, 1),
+            (DesignPreset::Qdd36R8, 20, 3),
+        ] {
+            let mut design = preset.build();
+            design.motor.turns_per_coil = turns;
+            design.motor.winding_parallel_paths = paths;
+            let report = validate_design(&design);
+            let winding = &report.emag;
+            let conductor_length_mm = winding.mean_turn_length_mm
+                * design.motor.slot_count as f32
+                * turns as f32
+                * winding.strands_in_hand as f32;
+            let expected_mass_g = conductor_length_mm * winding.wire_spec.area_mm2 * 0.00896;
+            assert_eq!(winding.parallel_paths, paths);
+            assert!((winding.wire_length_total_m * 1000.0 - conductor_length_mm).abs() < 0.01);
+            assert!((report.mass.windings_g - expected_mass_g).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn coupled_turns_and_parallel_paths_scale_emag_physics() {

@@ -10,6 +10,7 @@ use bevy::winit::{UpdateMode, WinitSettings};
 use crate::geometry::PartRole;
 use crate::sim::motor_angle_for_output_angle;
 
+use super::super::material::ActuatorSectionMaterial;
 use super::super::state::{
     CameraRig, MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PartInstance,
     StudioState, UiViewportRect, WorldCamera,
@@ -19,10 +20,10 @@ pub fn step_simulation_and_animate(
     time: Res<Time>,
     mut studio: ResMut<StudioState>,
     mut last_mesh_rev: Local<u64>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<ActuatorSectionMaterial>>,
     mut parts: Query<(
         &PartInstance,
-        &MeshMaterial3d<StandardMaterial>,
+        &MeshMaterial3d<ActuatorSectionMaterial>,
         &mut Transform,
         &mut Visibility,
     )>,
@@ -89,11 +90,9 @@ pub fn step_simulation_and_animate(
         / studio.design.motor.cont_current_a.max(1.0))
     .clamp(0.45, 1.0);
     let elec_angle = studio.visual_elec_phase;
-    let magnet_rotor_angle = if studio.cutaway || studio.xray_housing {
-        studio.visual_magnet_angle
-    } else {
-        pose.rotor_angle_rad
-    };
+    // Always lock RotorBell, Balance Collar, mounted coupler hardware, and MagnetPoles 1:1 with SunGear
+    // at physical motor speed across Normal, X-Ray, and Cutaway modes.
+    let magnet_rotor_angle = pose.rotor_angle_rad;
 
     for (inst, mat_id, mut tf, mut vis) in &mut parts {
         let visible = studio.is_part_visible(inst.role)
@@ -111,12 +110,9 @@ pub fn step_simulation_and_animate(
                 target_rot = Quat::from_rotation_y(pose.input_angle_rad);
             }
             PartRole::RotorBell => {
-                // Coupler bolts/pins & rear circlip attached to RotorBell always spin with the rotor;
-                // the cutaway shell itself stays stationary so the section cut stays open toward the camera.
-                let is_cutaway_shell = studio.cutaway && inst.role == PartRole::RotorBell;
-                if !is_cutaway_shell {
-                    target_rot = Quat::from_rotation_y(magnet_rotor_angle);
-                }
+                // Spin the RotorBell (plus Balance Collar and mounted coupler bolts/pins/rear circlip)
+                // cleanly in lockstep with MagnetPoles across full, X-ray, and cutaway views.
+                target_rot = Quat::from_rotation_y(magnet_rotor_angle);
             }
             PartRole::MagnetPoles => {
                 target_rot = Quat::from_rotation_y(magnet_rotor_angle);
@@ -128,12 +124,12 @@ pub fn step_simulation_and_animate(
                 {
                     let phase_sin = (elec_angle - (ph as f32) * std::f32::consts::TAU / 3.0).sin();
                     let pulse = (0.5 + 0.5 * phase_sin) * drive_amp;
-                    mat.base_color = Color::srgb(
+                    mat.base.base_color = Color::srgb(
                         0.76 + 0.24 * pulse,
                         0.33 + 0.21 * pulse,
                         0.15 + 0.04 * pulse,
                     );
-                    mat.emissive = LinearRgba::rgb(0.38 * pulse, 0.14 * pulse, 0.02 * pulse);
+                    mat.base.emissive = LinearRgba::rgb(0.38 * pulse, 0.14 * pulse, 0.02 * pulse);
                 }
             }
             PartRole::PlanetGear => {

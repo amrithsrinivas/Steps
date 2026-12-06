@@ -250,6 +250,93 @@ impl ExtrudedCadPart {
             self.z1_mm as f32,
         )
     }
+
+    /// Tessellate this annular flange/plate across a cutaway sector `[start_deg, start_deg + arc_deg]`
+    /// retaining every hole/counterbore strictly inside the solid sector so mounting points stay
+    /// visible in cutaway view without overhanging cut walls.
+    pub fn to_cutaway_tri_mesh(
+        &self,
+        r_in_mm: f64,
+        r_out_mm: f64,
+        start_deg: f64,
+        arc_deg: f64,
+        segments: usize,
+    ) -> TriMesh {
+        let clamped_arc = arc_deg.clamp(15.0, 359.0) as f32;
+        let r_in = (r_in_mm as f32).max(0.25);
+        let r_out = (r_out_mm as f32).max(r_in + 0.4);
+        let start = start_deg as f32;
+        let n = ((segments as f32 * clamped_arc / 360.0).ceil() as usize).max(12);
+        let mut sector_outer = Vec::with_capacity((n + 1) * 2);
+        for i in 0..=n {
+            let a = (start + clamped_arc * (i as f32 / n as f32)).to_radians();
+            sector_outer.push(Vec2::new(r_out * a.cos(), r_out * a.sin()));
+        }
+        for i in (0..=n).rev() {
+            let a = (start + clamped_arc * (i as f32 / n as f32)).to_radians();
+            sector_outer.push(Vec2::new(r_in * a.cos(), r_in * a.sin()));
+        }
+
+        let retained_cbs: Vec<CounterboreHole2D> = self
+            .circular_holes
+            .iter()
+            .filter_map(|h| {
+                let thru_r = (h.radius_mm as f32).max(0.25);
+                let cb_r = h
+                    .counterbore_radius_mm
+                    .map(|r| (r as f32).max(thru_r))
+                    .unwrap_or(thru_r);
+                let cx = h.cx_mm as f32;
+                let cy = h.cy_mm as f32;
+                hole_inside_cutaway_sector(cx, cy, cb_r, r_in, r_out, start, clamped_arc).then_some(
+                    CounterboreHole2D {
+                        cx,
+                        cy,
+                        through_r: thru_r,
+                        cb_r,
+                        cb_depth: h.counterbore_depth_mm.unwrap_or(0.0) as f32,
+                        from_top: h.counterbore_from_top,
+                        segments: h.segments,
+                    },
+                )
+            })
+            .collect();
+
+        extrude_counterbored_slab(
+            &sector_outer,
+            &[],
+            &retained_cbs,
+            self.z0_mm as f32,
+            self.z1_mm as f32,
+        )
+    }
+}
+
+/// Returns `true` when a circular hole or fastener at `(cx, cy)` of radius `hole_r` sits cleanly
+/// inside radial bounds `(r_in, r_out)` and angular cutaway sector `[start_deg, start_deg + arc_deg]`.
+pub fn hole_inside_cutaway_sector(
+    cx: f32,
+    cy: f32,
+    hole_r: f32,
+    r_in: f32,
+    r_out: f32,
+    start_deg: f32,
+    arc_deg: f32,
+) -> bool {
+    let dist = cx.hypot(cy);
+    if dist - hole_r <= r_in + 0.12 || dist + hole_r >= r_out - 0.12 {
+        return false;
+    }
+    if arc_deg >= 359.0 {
+        return true;
+    }
+    let rel_deg = (cy.atan2(cx).to_degrees() - start_deg).rem_euclid(360.0);
+    let half_ang_deg = (hole_r / dist.max(hole_r + 0.05))
+        .clamp(-1.0, 1.0)
+        .asin()
+        .to_degrees()
+        + 1.6;
+    rel_deg > half_ang_deg && rel_deg < arc_deg - half_ang_deg
 }
 
 #[derive(Debug, Clone, PartialEq)]

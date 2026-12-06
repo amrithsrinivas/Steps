@@ -1,17 +1,120 @@
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
 };
+use bevy::shader::ShaderRef;
 use wgpu_types::{Face, TextureDataOrder};
+
+use crate::design::{ActuatorDesign, ResolvedCotsBom};
+
+pub const SECTION_CUT_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("9f4c2a1e-8b3d-4e7a-a125-3c9f7e12d401");
+
+/// Shared world-space angular section-cut specification for rotating `RotorBell` components.
+/// Both the GPU WGSL shader (`section_cut.wgsl`) and CPU hover ray picking evaluate this exact rule.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SectionCutSpec {
+    pub enabled: bool,
+    pub start_rad: f32,
+    pub arc_rad: f32,
+    pub keep_hub_r_m: f32,
+}
+
+impl SectionCutSpec {
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            start_rad: 0.0,
+            arc_rad: std::f32::consts::TAU,
+            keep_hub_r_m: 0.0,
+        }
+    }
+
+    pub fn for_rotor(design: &ActuatorDesign, cots: &ResolvedCotsBom, cutaway: bool) -> Self {
+        if !cutaway {
+            return Self::disabled();
+        }
+        let arc_deg = design.housing.cutaway_arc_deg.clamp(90.0, 330.0);
+        let start_deg = -3.0_f32;
+        let rotor_arc_deg = (arc_deg + 6.0).min(350.0);
+        let keep_hub_r_m = crate::geometry::rotor_keep_hub_radius_mm(design, cots) * 0.001;
+        Self {
+            enabled: true,
+            start_rad: start_deg.to_radians(),
+            arc_rad: rotor_arc_deg.to_radians(),
+            keep_hub_r_m,
+        }
+    }
+
+    pub fn to_vec4(self) -> Vec4 {
+        Vec4::new(
+            if self.enabled { 1.0 } else { 0.0 },
+            self.start_rad,
+            self.arc_rad,
+            self.keep_hub_r_m,
+        )
+    }
+
+    /// True if a Bevy world-space point `(x, y, z)` lies inside the open cutaway void and is clipped.
+    pub fn clips_world_point(self, world_p: Vec3) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let px = world_p.x;
+        let py = -world_p.z;
+        let r = px.hypot(py);
+        if r <= self.keep_hub_r_m {
+            return false;
+        }
+        let wrapped = (py.atan2(px) - self.start_rad).rem_euclid(std::f32::consts::TAU);
+        wrapped > self.arc_rad
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct SectionCutExtension {
+    #[uniform(100)]
+    pub params: Vec4,
+}
+
+impl SectionCutExtension {
+    pub fn from_spec(spec: SectionCutSpec) -> Self {
+        Self {
+            params: spec.to_vec4(),
+        }
+    }
+}
+
+impl MaterialExtension for SectionCutExtension {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(SECTION_CUT_SHADER_HANDLE)
+    }
+}
+
+pub type ActuatorSectionMaterial = ExtendedMaterial<StandardMaterial, SectionCutExtension>;
+
+/// Embed the section-cut WGSL shader and register `ExtendedMaterial<StandardMaterial, SectionCutExtension>`.
+pub fn register_section_cut_material(app: &mut App) {
+    load_internal_asset!(
+        app,
+        SECTION_CUT_SHADER_HANDLE,
+        "section_cut.wgsl",
+        Shader::from_wgsl
+    );
+    app.add_plugins(MaterialPlugin::<ActuatorSectionMaterial>::default());
+}
 
 pub fn make_actuator_material(
     rgba: [f32; 4],
     metallic: f32,
     roughness: f32,
     xray: bool,
-) -> StandardMaterial {
-    if xray {
+    section_cut: SectionCutSpec,
+) -> ActuatorSectionMaterial {
+    let base = if xray {
         let alpha = if rgba[3] < 0.99 { rgba[3].clamp(0.08, 0.35) } else { 0.18 };
         StandardMaterial {
             base_color: Color::srgba(rgba[0], rgba[1], rgba[2], alpha),
@@ -23,6 +126,16 @@ pub fn make_actuator_material(
             cull_mode: Some(Face::Back),
             ..default()
         }
+    } else if section_cut.enabled {
+        // Render cut interior walls solidly rather than leaving single-sided holes along discarded edges
+        StandardMaterial {
+            base_color: Color::srgb(rgba[0], rgba[1], rgba[2]),
+            metallic,
+            perceptual_roughness: roughness,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        }
     } else {
         StandardMaterial {
             base_color: Color::srgb(rgba[0], rgba[1], rgba[2]),
@@ -30,6 +143,10 @@ pub fn make_actuator_material(
             perceptual_roughness: roughness,
             ..default()
         }
+    };
+    ActuatorSectionMaterial {
+        base,
+        extension: SectionCutExtension::from_spec(section_cut),
     }
 }
 
@@ -223,5 +340,35 @@ fn f32_to_f16_bits(val: f32) -> u16 {
         sign | 0x7bff
     } else {
         sign | ((exp as u16) << 10) | ((mant >> 13) as u16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_cut_clips_outer_cutaway_wedge_and_keeps_inner_bearing_hub() {
+        let spec = SectionCutSpec {
+            enabled: true,
+            start_rad: (-3.0_f32).to_radians(),
+            arc_rad: 231.0_f32.to_radians(),
+            keep_hub_r_m: 0.018,
+        };
+        // Inner bearing/coupler hub (r <= 18 mm) is preserved 360 deg even in cutaway void (~300 deg)
+        let inner_void = Vec3::new(
+            0.012 * 300.0_f32.to_radians().cos(),
+            0.0,
+            -0.012 * 300.0_f32.to_radians().sin(),
+        );
+        assert!(!spec.clips_world_point(inner_void));
+
+        // Outer bell point at +90 deg (inside solid 231 deg arc starting -3 deg) stays solid
+        let outer_solid = Vec3::new(0.0, 0.0, -0.038);
+        assert!(!spec.clips_world_point(outer_solid));
+
+        // Outer bell point at 270 deg (inside open cutaway window) is clipped
+        let outer_cut = Vec3::new(0.0, 0.0, 0.038);
+        assert!(spec.clips_world_point(outer_cut));
     }
 }

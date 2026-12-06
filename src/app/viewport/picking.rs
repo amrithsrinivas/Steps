@@ -10,6 +10,7 @@ use bevy::window::PrimaryWindow;
 
 use crate::geometry::PartRole;
 
+use super::super::material::SectionCutSpec;
 use super::super::state::{HoveredPartHit, PartInstance, StudioState, UiViewportRect, WorldCamera};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +25,7 @@ pub struct PickCacheKey {
     mesh_rev: u64,
     hidden_mask: u32,
     xray: bool,
+    cutaway: bool,
 }
 
 const CHUNK_TRIS: usize = 64;
@@ -162,6 +164,7 @@ pub fn hover_part_picking_system(
         mesh_rev: studio.mesh_rev,
         hidden_mask: hidden_parts_bitmask(&studio),
         xray: studio.xray_housing,
+        cutaway: studio.cutaway,
     };
     if *last_pick_key == Some(pick_key) {
         return;
@@ -176,6 +179,9 @@ pub fn hover_part_picking_system(
         fov,
     );
 
+    let rotor_section_cut =
+        SectionCutSpec::for_rotor(&studio.design, &studio.validation.cots, studio.cutaway);
+
     // Broadphase: rigid-inverse AABB slab test returning `tmin`, sorted front-to-back for early pruning
     struct Candidate<'a> {
         tmin: f32,
@@ -184,6 +190,8 @@ pub fn hover_part_picking_system(
         mesh_id: AssetId<Mesh>,
         local_orig: Vec3,
         local_dir: Vec3,
+        world_pos: Vec3,
+        world_rot: Quat,
     }
 
     let mut candidates: Vec<Candidate<'_>> = Vec::with_capacity(24);
@@ -236,6 +244,8 @@ pub fn hover_part_picking_system(
             mesh_id: mesh3d.0.id(),
             local_orig,
             local_dir,
+            world_pos: tf.translation,
+            world_rot: tf.rotation,
         });
     }
 
@@ -279,6 +289,15 @@ pub fn hover_part_picking_system(
             _ => f32::INFINITY,
         };
         let mut hit_any = false;
+        let cand_section = (cand.inst.role == PartRole::RotorBell && rotor_section_cut.enabled)
+            .then_some(rotor_section_cut);
+        let unclipped_hit = |t: f32| -> bool {
+            let Some(sc) = cand_section else {
+                return true;
+            };
+            let world_hit = cand.world_pos + cand.world_rot * (cand.local_orig + cand.local_dir * t);
+            !sc.clips_world_point(world_hit)
+        };
         let chunk_aabbs = bounds_cache
             .get(&cand.mesh_id)
             .map(|b| b.chunk_aabbs.as_slice())
@@ -293,6 +312,7 @@ pub fn hover_part_picking_system(
                         if let Some(t) =
                             ray_triangle_front(cand.local_orig, cand.local_dir, p0, p1, p2)
                             && t < min_t_local
+                            && unclipped_hit(t)
                         {
                             min_t_local = t;
                             hit_any = true;
@@ -317,6 +337,7 @@ pub fn hover_part_picking_system(
                             if let Some(t) =
                                 ray_triangle_front(cand.local_orig, cand.local_dir, p0, p1, p2)
                                 && t < min_t_local
+                                && unclipped_hit(t)
                             {
                                 min_t_local = t;
                                 hit_any = true;
@@ -334,6 +355,7 @@ pub fn hover_part_picking_system(
                         if let Some(t) =
                             ray_triangle_front(cand.local_orig, cand.local_dir, p0, p1, p2)
                             && t < min_t_local
+                            && unclipped_hit(t)
                         {
                             min_t_local = t;
                             hit_any = true;
@@ -358,6 +380,7 @@ pub fn hover_part_picking_system(
                             if let Some(t) =
                                 ray_triangle_front(cand.local_orig, cand.local_dir, p0, p1, p2)
                                 && t < min_t_local
+                                && unclipped_hit(t)
                             {
                                 min_t_local = t;
                                 hit_any = true;
