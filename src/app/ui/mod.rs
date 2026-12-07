@@ -156,20 +156,7 @@ pub fn studio_ui_system(
     studio.interactive_drag =
         ctx.input(|i| i.pointer.primary_down()) && ctx.egui_is_using_pointer();
 
-    if flags.analysis_changed {
-        studio.active_preset = None;
-        if studio.reset_transition.take().is_some() {
-            studio.testbench.reset();
-            studio.visual_elec_phase = 0.0;
-            studio.visual_magnet_angle = 0.0;
-        }
-        studio.refresh_analysis();
-    }
-    if flags.mesh_changed {
-        studio.mesh_dirty = true;
-    } else if flags.material_changed {
-        studio.material_dirty = true;
-    }
+    flush_ui_edit_flags(&mut studio, &mut flags);
 
     // Exact remaining unobstructed 3D stage rect
     let stage_rect = viewport_ui.available_rect_before_wrap();
@@ -209,9 +196,28 @@ pub fn studio_ui_system(
         }
     }
 
-    // 5. Stage Overlays (outline toggle, controls hint, hovered part inspector, loading indicator)
-    stage_hud::render_stage_overlays(ctx, stage_rect, &mut studio);
+    // 5. Stage Overlays (outline toggle, validation/autofix card, controls hint, hover card, loading indicator)
+    stage_hud::render_stage_overlays(ctx, stage_rect, &mut studio, &mut flags);
+    flush_ui_edit_flags(&mut studio, &mut flags);
     ui_rect.egui_capturing_pointer = ctx.egui_is_using_pointer() || ctx.any_popup_open();
 
     Ok(())
+}
+
+fn flush_ui_edit_flags(studio: &mut StudioState, flags: &mut UiEditFlags) {
+    if flags.analysis_changed {
+        studio.active_preset = None;
+        if studio.reset_transition.take().is_some() {
+            studio.testbench.reset();
+            studio.visual_elec_phase = 0.0;
+            studio.visual_magnet_angle = 0.0;
+        }
+        studio.refresh_analysis();
+    }
+    if flags.mesh_changed {
+        studio.mesh_dirty = true;
+    } else if flags.material_changed {
+        studio.material_dirty = true;
+    }
+    *flags = UiEditFlags::default();
 }

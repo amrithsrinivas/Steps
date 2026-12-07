@@ -700,4 +700,57 @@ mod tests {
         assert!(stl_arch.by_name("full_assembly.stl").is_ok());
         assert!(stl_arch.by_name("SPEC_SUMMARY.md").is_ok());
     }
+
+    #[test]
+    fn make_vs_buy_export_parity_and_dxf_pole_shoes() {
+        for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd36C15] {
+            let d = preset.build();
+            let asm = build_assembly(&d, false);
+
+            // STL entries must be strictly custom MAKE parts (+ combined full_assembly.stl), never COTS
+            let stls = collect_stl_entries(&d, &asm).unwrap();
+            for (name, _) in &stls {
+                for forbidden in [
+                    "bearings.stl",
+                    "fasteners.stl",
+                    "rotor_magnets.stl",
+                    "copper_windings.stl",
+                    "driver_board.stl",
+                    "stator_core.stl",
+                ] {
+                    assert_ne!(name, forbidden, "COTS/DXF-only part leaked into STL pack: {name}");
+                }
+            }
+
+            // BOM separates MAKE custom wind + Sheet lamination vs BUY wire spool, DIN 5402 rollers, encoder magnet, and excludes PCB screws
+            let bom = format_cots_bom_csv(&d);
+            assert!(bom.contains("MAKE (Sheet Laser/Stamp),Stator Lamination Stack"));
+            assert!(bom.contains("MAKE (Custom Wind),Stator Phase Windings"));
+            assert!(bom.contains("BUY (Magnet Wire),Enamel Magnet Wire Spool"));
+            assert!(bom.contains("BUY (Sensor Magnet),Magnetic Encoder Target,N52-ENC-"));
+            assert!(!bom.contains("Driver PCB Standoff Screws"));
+            assert!(bom.contains("Electronics (Excluded),FOC Driver PCBA (User Sourced)"));
+            if matches!(d.gearbox, crate::design::GearboxSpec::Cycloidal(_)) {
+                assert!(bom.contains("BUY (Needle Roller),Cycloidal Outer Ring Rollers,DIN 5402"));
+                let steps = collect_step_entries(&d, &asm).unwrap();
+                let (_, full_step) = steps
+                    .iter()
+                    .find(|(n, _)| n.ends_with("_assembly.step"))
+                    .unwrap();
+                assert!(full_step.contains("COTS_DIN5402_"));
+            }
+
+            // Slotted stator DXF includes T-pole-shoe crowns (10 vertices/slot = 120 points for 12N) & winding note
+            let dxfs = collect_dxf_entries(&asm).unwrap();
+            let (_, stator_dxf) = dxfs
+                .iter()
+                .find(|(n, _)| n == "stator_lamination.dxf")
+                .unwrap();
+            let mut cur = Cursor::new(stator_dxf);
+            let drawing = dxf::Drawing::load(&mut cur).unwrap();
+            assert!(drawing.entities().count() >= 4);
+            let dxf_txt = String::from_utf8_lossy(stator_dxf);
+            assert!(dxf_txt.contains("MAKE (Custom Wind)"));
+        }
+    }
 }

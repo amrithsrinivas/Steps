@@ -276,16 +276,12 @@ pub fn analyze_stator_emag(design: &ActuatorDesign) -> EmagAnalysis {
     };
 
     // Airgap magnetic flux density B_gap (N52SH Br = 1.44 T, permeance PC = t_m / g_eff)
-    let bell_or = 0.5 * (m.stator_od_mm + 10.0);
-    let bi_clamped = design
-        .manufacturing
-        .rotor_back_iron_thickness_mm
-        .clamp(1.5, 3.2);
-    let bell_ir = (bell_or - bi_clamped).max(r_out + 2.1);
-    let mag_ir = (r_out + 0.65).max(4.0);
-    let target_mag_t = (bell_ir - mag_ir).clamp(1.2, 3.2);
+    let bell_or = 0.5 * design.effective_rotor_bell_od_mm();
+    let mag_ir = (r_out + BEARINGS_MAGNET_GAP_DEFAULT_MM).max(4.0);
+    let target_mag_t = (rad_span * 0.16).clamp(1.5, 3.0);
     let mag_pole_pitch_mm = std::f32::consts::TAU * mag_ir / (2.0 * p as f32);
     let mag_blk = nearest_n52sh_block_magnet(l_stk, mag_pole_pitch_mm, target_mag_t);
+    let _ = bell_or;
     let mag_thick = match design.manufacturing.motor_source {
         MotorSourceMode::FramelessCotsKit { .. } => 2.2,
         MotorSourceMode::CustomLaminationDxf => {
@@ -607,7 +603,7 @@ pub fn synthesize_from_requirements(req: &TargetRequirements) -> ActuatorDesign 
         let req_motor_rpm = (req.max_output_rpm * ratio as f32).max(200.0);
         let target_kv = (req_motor_rpm / (req.bus_voltage_v * 0.88).max(6.0)).clamp(30.0, 320.0);
 
-        for &stack_h in &[10.0_f32, 12.0, 15.0, 18.0, 22.0, 26.0] {
+        for &stack_h in &[10.0_f32, 12.0, 15.0, 18.0, 20.0, 25.0] {
             for &par_paths in &[1u32, 2, 3] {
                 if valid_parallel_paths(slot_count, pole_pairs, par_paths) != par_paths {
                     continue;
@@ -687,9 +683,14 @@ pub fn synthesize_from_requirements(req: &TargetRequirements) -> ActuatorDesign 
 
                 cand.apply_fabrication_process(req.fab_process);
                 cand.scale_to_outer_diameter(target_od);
-                cand.snap_to_cots();
+                // Re-align stack height strictly onto stocked N52SH block magnet lengths after OD scaling
                 let is_frameless =
                     matches!(req.motor_source, MotorSourceMode::FramelessCotsKit { .. });
+                if !is_frameless {
+                    cand.motor.stator_height_mm = stack_h;
+                    cand.manufacturing.use_standard_block_magnets = true;
+                }
+                cand.snap_to_cots();
                 if let MotorSourceMode::FramelessCotsKit { ref kit_sku } = req.motor_source {
                     cand.apply_frameless_kit(kit_sku);
                 } else {
@@ -1042,5 +1043,85 @@ mod tests {
             "Polymer synth cont torque {:.2} < target",
             perf_poly.cont_output_torque_nm
         );
+    }
+
+    #[test]
+    fn cots_parity_and_scaling_60_to_145mm_across_planetary_and_cycloidal() {
+        use crate::design::{
+            DesignPreset, GearboxKind, GearboxSpec, MotorSourceMode, validate_design,
+        };
+
+        for (od_mm, kind, torque_nm) in [
+            (60.0, GearboxKind::Planetary, 5.5),
+            (75.0, GearboxKind::Planetary, 10.0),
+            (96.0, GearboxKind::Planetary, 22.0),
+            (120.0, GearboxKind::Planetary, 45.0),
+            (145.0, GearboxKind::Planetary, 80.0),
+            (75.0, GearboxKind::Cycloidal, 14.0),
+            (96.0, GearboxKind::Cycloidal, 35.0),
+            (120.0, GearboxKind::Cycloidal, 70.0),
+            (145.0, GearboxKind::Cycloidal, 120.0),
+        ] {
+            let req = TargetRequirements {
+                cont_torque_nm: torque_nm,
+                peak_torque_nm: torque_nm * 2.2,
+                max_output_rpm: if kind == GearboxKind::Cycloidal {
+                    85.0
+                } else {
+                    160.0
+                },
+                bus_voltage_v: 48.0,
+                max_od_mm: od_mm,
+                gearbox_kind: kind,
+                ..TargetRequirements::default()
+            };
+            let d = synthesize_from_requirements(&req);
+            assert!(
+                d.manufacturing.use_standard_block_magnets,
+                "{kind:?} @{od_mm}mm must stay snapped to stocked N52SH block magnets"
+            );
+            assert_eq!(d.manufacturing.motor_source, MotorSourceMode::CustomLaminationDxf);
+            let rep = validate_design(&d);
+            assert!(
+                rep.issues.is_empty(),
+                "{kind:?} @{od_mm}mm synth should have 0 issues, got: {:?}",
+                rep.issues
+            );
+            assert!(
+                (rep.cots.output_lip_seal.bore_mm - rep.cots.main_output_bearing.bore_mm).abs()
+                    <= 1.0,
+                "@{od_mm}mm seal bore {:.1} != bearing bore {:.1}",
+                rep.cots.output_lip_seal.bore_mm,
+                rep.cots.main_output_bearing.bore_mm
+            );
+            assert!(
+                rep.cots.rotor_block_magnet.length_mm
+                    <= (rep.envelope.z_mag_top - rep.envelope.z_mag_bot) + 0.1,
+                "@{od_mm}mm block magnet len {:.1} > pocket {:.1}",
+                rep.cots.rotor_block_magnet.length_mm,
+                rep.envelope.z_mag_top - rep.envelope.z_mag_bot
+            );
+            if let GearboxSpec::Cycloidal(ref c) = d.gearbox {
+                assert!(
+                    rep.cots.cycloidal_ring_roller_length_mm <= c.total_stack_width_mm() + 0.05
+                );
+            }
+        }
+
+        // Preset scaling across 60..145mm keeps fasteners & COTS pins/seals cleanly scaled
+        let mut prev_fasteners_g = 0.0_f32;
+        for od_mm in [60.0, 75.0, 96.0, 120.0, 145.0] {
+            let mut d = DesignPreset::Qdd36R8.build();
+            d.scale_to_outer_diameter(od_mm);
+            let rep = validate_design(&d);
+            assert!(
+                !rep.has_errors(),
+                "Scaled Qdd36R8 @{od_mm}mm errors: {:?}",
+                rep.issues
+            );
+            assert!(rep.mass.fasteners_g > prev_fasteners_g * 0.9);
+            prev_fasteners_g = rep.mass.fasteners_g;
+        }
+        assert!(prev_fasteners_g > 15.0);
     }
 }

@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use egui::{Color32, RichText, Stroke, Ui, Vec2};
+use egui::{Color32, Stroke, Ui, Vec2};
 
 use crate::design::DesignPreset;
 
@@ -12,7 +12,7 @@ use super::super::io::{IoChannel, begin_open_project};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::state::ExportKind;
 use super::super::state::{AssemblyBoundsM, CameraRig, StudioState, WorldCamera};
-use super::super::theme::{font_mono_semibold, font_sans_bold, font_sans_medium, palette};
+use super::super::theme::{font_sans_bold, palette};
 use super::super::widgets::{ButtonTone, key_button};
 use super::UiEditFlags;
 
@@ -192,25 +192,5 @@ pub(super) fn render_top_header(
                     }
                 },
             );
-
-            let mut dismiss_banner = false;
-            if let Some((msg, is_err)) = &studio.status_banner {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let (tag, col) = if *is_err {
-                        ("[ERR]", palette::SIGNAL_RED_DARK)
-                    } else {
-                        ("[OK]", palette::SAGE_GREEN_DARK)
-                    };
-                    ui.label(RichText::new(tag).font(font_mono_semibold(11.0)).color(col));
-                    ui.label(RichText::new(msg).font(font_sans_medium(12.0)).color(col));
-                    if ui.small_button("Dismiss").clicked() {
-                        dismiss_banner = true;
-                    }
-                });
-            }
-            if dismiss_banner {
-                studio.status_banner = None;
-            }
         });
 }

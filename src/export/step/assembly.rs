@@ -444,14 +444,29 @@ fn build_assembly_step_string(
                 );
             }
 
-            // COTS Outer Ring Roller Pins
+            // COTS Outer Ring DIN 5402 Needle Rollers
+            let roller_r = if design.manufacturing.engineering_mode
+                == crate::design::EngineeringMode::CotsSnapped
+            {
+                0.5 * cots.cycloidal_ring_roller.diameter_mm as f64
+            } else {
+                c.roller_radius_mm as f64
+            };
+            let roller_z_mid = 0.5 * (env.z_gear_bot + env.z_gear_top) as f64;
+            let roller_half_len = (0.5 * cots.cycloidal_ring_roller_length_mm as f64)
+                .min(0.5 * (env.z_gear_top - env.z_gear_bot) as f64 - 0.05)
+                .max(0.4);
             let roller_part = ExtrudedCadPart {
-                name: format!("COTS_Roller_{:.1}mm", c.roller_radius_mm * 2.0),
-                z0_mm: (env.z_gear_bot + 0.1) as f64,
-                z1_mm: (env.z_gear_top - 0.1) as f64,
+                name: format!(
+                    "COTS_DIN5402_D{:.1}x{:.1}",
+                    roller_r * 2.0,
+                    roller_half_len * 2.0
+                ),
+                z0_mm: roller_z_mid - roller_half_len,
+                z1_mm: roller_z_mid + roller_half_len,
                 twist_rad: 0.0,
                 axial_slices: 1,
-                outer: CadContour2D::circle(0.0, 0.0, c.roller_radius_mm as f64, 24, "COTS"),
+                outer: CadContour2D::circle(0.0, 0.0, roller_r, 24, "COTS"),
                 inner_loops: Vec::new(),
                 circular_holes: Vec::new(),
             };

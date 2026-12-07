@@ -67,6 +67,50 @@ fn stator_star_legs_profile(
     (pts, r_root, r_tip)
 }
 
+/// Closed non-self-intersecting 2D outer lamination contour for slotted stators with T-pole shoes.
+fn stator_slotted_lamination_profile(
+    stator_od_mm: f32,
+    stator_id_mm: f32,
+    slot_count: u32,
+    leg_frac: f32,
+    shoe_depth_mm: f32,
+    shoe_coverage: f32,
+) -> Vec<Vec2> {
+    let slots = slot_count.clamp(6, 72);
+    let r_tip = 0.5 * stator_od_mm;
+    let r_id = 0.5 * stator_id_mm;
+    let r_root = (r_tip - 5.5).max(r_tip * 0.68).max(r_id + 2.2);
+    let r_shoe_in = (r_tip - shoe_depth_mm).max(r_root + 1.0).min(r_tip - 0.35);
+    let pitch = std::f32::consts::TAU / slots as f32;
+    let half_leg = pitch * leg_frac.clamp(0.11, 0.24);
+    let half_shoe = (0.5 * shoe_coverage.clamp(0.45, 0.86) * pitch).max(half_leg + 0.02 * pitch);
+
+    let mut pts = Vec::with_capacity(slots as usize * 10);
+    let push_polar = |out: &mut Vec<Vec2>, r: f32, a: f32| {
+        out.push(Vec2::new(r * a.cos(), r * a.sin()));
+    };
+    for k in 0..slots {
+        let c = k as f32 * pitch;
+        let a0 = c - half_leg;
+        let a1 = c + half_leg;
+        let s0 = c - half_shoe;
+        let s1 = c + half_shoe;
+        let mid_valley = c + 0.5 * pitch;
+
+        push_polar(&mut pts, r_root, (a0 - 0.03 * pitch).max(c - 0.46 * pitch));
+        push_polar(&mut pts, r_shoe_in, a0);
+        push_polar(&mut pts, r_shoe_in, s0);
+        push_polar(&mut pts, r_tip, s0);
+        push_polar(&mut pts, r_tip, c);
+        push_polar(&mut pts, r_tip, s1);
+        push_polar(&mut pts, r_shoe_in, s1);
+        push_polar(&mut pts, r_shoe_in, a1);
+        push_polar(&mut pts, r_root, (a1 + 0.03 * pitch).min(c + 0.46 * pitch));
+        push_polar(&mut pts, r_root, mid_valley);
+    }
+    pts
+}
+
 /// Add overhanging chamfered T-pole-shoe crowns along each stator tooth outer edge.
 fn append_pole_shoes(
     stator_mesh: &mut TriMesh,
@@ -278,7 +322,7 @@ pub fn rotor_coupler_layout(
     let has_coupler_bolts = coupler_r - shaft_sh_r >= 2.0 && (mag_ir - coupler_r) >= 2.2;
     if has_coupler_bolts {
         let screw_r = 0.5 * cots.coupler_screw.clearance_h13_mm;
-        let pin_r = 0.5 * cots.dowel_pin.diameter_mm.min(2.5);
+        let pin_r = 0.5 * cots.coupler_shear_pin.diameter_mm;
         Some((coupler_r, screw_r, pin_r))
     } else {
         None
@@ -430,12 +474,13 @@ pub fn build_motor_subassembly(
                         )
                     }
                     StatorTopology::DistributedWound { .. } => {
-                        let (legs_pts, _, _) = stator_star_legs_profile(
+                        let legs_pts = stator_slotted_lamination_profile(
                             m.stator_od_mm,
                             m.stator_id_mm,
                             m.slot_count,
                             0.14,
-                            None,
+                            0.95,
+                            0.64,
                         );
                         (
                             CadContour2D::from_vec2(&legs_pts, "CUT_OUTER"),
@@ -450,12 +495,13 @@ pub fn build_motor_subassembly(
                         )
                     }
                     StatorTopology::SlottedConcentrated { .. } => {
-                        let (legs_pts, _, _) = stator_star_legs_profile(
+                        let legs_pts = stator_slotted_lamination_profile(
                             m.stator_od_mm,
                             m.stator_id_mm,
                             m.slot_count,
                             0.21,
-                            None,
+                            1.05,
+                            0.72,
                         );
                         (
                             CadContour2D::from_vec2(&legs_pts, "CUT_OUTER"),
@@ -486,8 +532,10 @@ pub fn build_motor_subassembly(
                             lam_count
                         ),
                         format!(
-                            "Winding Guidance (Out of Custom Fab): AWG {} magnet wire, ~{} turns/coil",
-                            cots.recommended_awg, cots.recommended_turns_per_coil
+                            "MAKE (Custom Wind): AWG {} ({}x strands), ~{} turns/coil",
+                            cots.recommended_awg,
+                            cots.recommended_strands,
+                            cots.recommended_turns_per_coil
                         ),
                     ],
                 }]))
@@ -535,7 +583,7 @@ pub fn build_motor_subassembly(
             (shaft_sh_r + 2.8).min(mag_ir - 3.0),
             false,
             0.5 * cots.coupler_screw.clearance_h13_mm,
-            0.5 * cots.dowel_pin.diameter_mm.min(2.5),
+            0.5 * cots.coupler_shear_pin.diameter_mm,
         ),
     };
     let vent_r = (0.5 * (coupler_r + mag_ir)).clamp(shaft_sh_r + 3.6, mag_ir - 2.6);
@@ -573,7 +621,9 @@ pub fn build_motor_subassembly(
             coupler_bolts_mesh.append_translated(&s_shank, [0.0, 0.0, 0.0]);
         }
         // 2x DIN 6325 shear dowel pins linking RotorBell <-> Sun/Cam drive hub strictly below z_gear_bot
-        let d_pin_z1 = (env.z_gear_bot - 0.15).max(floor_z1 + 0.15);
+        let d_pin_z1 = (floor_z0 + 0.2 + cots.coupler_shear_pin_length_mm)
+            .min(env.z_gear_bot - 0.15)
+            .max(floor_z1 + 0.15);
         for k in 0..2 {
             let a = std::f32::consts::FRAC_PI_4 + (k as f32) * std::f32::consts::PI;
             let px = coupler_r * a.cos();
@@ -606,13 +656,22 @@ pub fn build_motor_subassembly(
 
     // Single closed CCW RZ profile for RotorBell (top drive plate + outer magnet cup + integral hollow steel shaft w/ DIN 471 groove)
     let bell_wall_h = z_motor_top - z_motor_bot;
-    let enc_pkt_r = (0.5 * design.manufacturing.encoder_magnet_dia_mm + 0.12)
+    let (enc_d, enc_t) = if design.manufacturing.engineering_mode
+        == crate::design::EngineeringMode::CotsSnapped
+    {
+        (
+            cots.encoder_magnet.diameter_mm,
+            cots.encoder_magnet.thickness_mm,
+        )
+    } else {
+        (
+            design.manufacturing.encoder_magnet_dia_mm,
+            design.manufacturing.encoder_magnet_thickness_mm,
+        )
+    };
+    let enc_pkt_r = (0.5 * enc_d + 0.12)
         .clamp(hub_ir + 0.15, (shaft_brg_r - 0.8).max(hub_ir + 0.15));
-    let enc_pkt_depth = design
-        .manufacturing
-        .encoder_magnet_thickness_mm
-        .clamp(0.8, 3.0)
-        .min(clip_w + 0.5);
+    let enc_pkt_depth = enc_t.clamp(0.8, 3.0).min(clip_w + 0.5);
     let has_enc_step = enc_pkt_r > hub_ir + 0.35 && enc_pkt_r < clip_gr_r - 0.4;
     let mut rotor_full_rz = Vec::new();
     if has_enc_step {
@@ -810,7 +869,16 @@ pub fn build_motor_subassembly(
         let mag_ro = (mag_ir + cots.rotor_block_magnet.thickness_mm)
             .min(bell_ir - 0.05)
             .max(mag_ir + 0.6);
-        chamfered_block_magnet_proto(mag_ir, mag_ro, blk_w, z_mag_bot, z_mag_top)
+        let avail_len = (z_mag_top - z_mag_bot).max(1.8);
+        let blk_len = cots.rotor_block_magnet.length_mm.min(avail_len).max(1.8);
+        let z_mid = 0.5 * (z_mag_bot + z_mag_top);
+        chamfered_block_magnet_proto(
+            mag_ir,
+            mag_ro,
+            blk_w,
+            z_mid - 0.5 * blk_len,
+            z_mid + 0.5 * blk_len,
+        )
     } else {
         chamfered_magnet_proto(mag_ir, bell_ir - 0.06, z_mag_bot, z_mag_top, pole_arc_deg)
     };

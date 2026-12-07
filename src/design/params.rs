@@ -1526,12 +1526,43 @@ impl ActuatorDesign {
         }
     }
 
+    /// Effective rotor bell outer diameter (mm) accommodating stator OD, airgap,
+    /// stocked N52SH block (or arc) magnet thickness, and steel back-iron sleeve.
+    pub fn effective_rotor_bell_od_mm(&self) -> f32 {
+        let m = &self.motor;
+        let mag_t = if self.manufacturing.use_standard_block_magnets
+            && !self.manufacturing.motor_source.is_frameless_kit()
+        {
+            let pole_count = (m.pole_pairs.clamp(6, 24) * 2) as usize;
+            let mag_ir =
+                (0.5 * m.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM).max(4.0);
+            let pole_pitch_mm = std::f32::consts::TAU * mag_ir / pole_count as f32;
+            let rad_span = (0.5 * (m.stator_od_mm - m.stator_id_mm)).max(4.0);
+            let target_mag_t = (rad_span * 0.16).clamp(1.5, 3.0);
+            super::cots::nearest_n52sh_block_magnet(
+                m.stator_height_mm,
+                pole_pitch_mm,
+                target_mag_t,
+            )
+            .thickness_mm
+        } else {
+            2.2
+        };
+        let bi_t = self
+            .manufacturing
+            .rotor_back_iron_thickness_mm
+            .clamp(1.5, 3.2);
+        let diametral_add =
+            (2.0 * (super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM + mag_t + 0.12 + bi_t)).max(10.0);
+        m.stator_od_mm + diametral_add
+    }
+
     /// Switch the gearbox class (`Planetary` <-> `Cycloidal`) while keeping envelope & ratio coherent.
     pub fn set_gearbox_kind(&mut self, kind: GearboxKind) {
         if self.gearbox.kind() == kind {
             return;
         }
-        let rotor_bell_od = self.motor.stator_od_mm + 10.0;
+        let rotor_bell_od = self.effective_rotor_bell_od_mm();
         let curr_ratio = self.gearbox.gear_ratio().round() as u32;
         self.gearbox = match kind {
             GearboxKind::Planetary => {
@@ -1701,5 +1732,100 @@ mod tests {
         assert!(validate_design(&d).has_errors());
         d.snap_gearbox_to_valid();
         assert!(validate_design(&d).is_clean());
+    }
+
+    #[test]
+    fn multi_choice_autofix_and_deterministic_split() {
+        use super::super::autofix::FixActionId;
+        use super::super::validate::IssueKind;
+        use super::{FabricationProcess, GearboxSpec};
+
+        // 1. Cycloid DIN 5402 roller exceeds 6.4mm stack: both choices work cleanly
+        let mut cyc = DesignPreset::Qdd36C15.build();
+        if let GearboxSpec::Cycloidal(ref mut c) = cyc.gearbox {
+            c.disc_thickness_mm = 2.8;
+            c.roller_radius_mm = 2.0; // DIN 5402 Ø4.0 shortest = 7.8 mm > 6.4 mm stack
+        }
+        let rep = validate_design(&cyc);
+        let roller_issue = rep
+            .issues
+            .iter()
+            .find(|i| i.kind == IssueKind::CycloidRollerExceedsStackWidth)
+            .expect("expected roller stack width warning");
+        let opts = cyc.fix_options_for_issue(roller_issue);
+        assert_eq!(opts.len(), 2);
+
+        let mut opt_a = cyc.clone();
+        opt_a.apply_fix_action(FixActionId::CycloidThickenDiscsForRoller);
+        assert!(
+            validate_design(&opt_a)
+                .issues
+                .iter()
+                .all(|i| i.kind != IssueKind::CycloidRollerExceedsStackWidth)
+        );
+
+        let mut opt_b = cyc.clone();
+        opt_b.apply_fix_action(FixActionId::CycloidDownsizeRollerForStack);
+        assert!(
+            validate_design(&opt_b)
+                .issues
+                .iter()
+                .all(|i| i.kind != IssueKind::CycloidRollerExceedsStackWidth)
+        );
+
+        // 2. Deterministic-only vs Use-Defaults split preserves user trade-offs & fab process
+        let mut mixed = DesignPreset::Qdd36R8.build();
+        mixed.apply_fabrication_process(FabricationProcess::FdmPolymer);
+        if let GearboxSpec::Planetary(ref mut g) = mixed.gearbox {
+            g.module_mm = 0.50; // Multi-choice FineModuleForFdm
+            g.ring_teeth += 2; // Deterministic PlanetaryCenterDistanceMismatch
+        }
+        let rep_mixed = validate_design(&mixed);
+        assert!(mixed.has_deterministic_issues(&rep_mixed));
+        mixed.auto_fix_deterministic();
+        let after_det = validate_design(&mixed);
+        assert!(
+            after_det
+                .issues
+                .iter()
+                .all(|i| i.kind != IssueKind::PlanetaryCenterDistanceMismatch),
+            "Deterministic issue should clear"
+        );
+        assert!(
+            after_det
+                .issues
+                .iter()
+                .any(|i| i.kind == IssueKind::FineModuleForFdm),
+            "Ambiguous FDM module warning must remain for user choice"
+        );
+
+        mixed.snap_gearbox_to_valid();
+        let after_def = validate_design(&mixed);
+        assert!(after_def.is_clean(), "Left issues: {:?}", after_def.issues);
+        assert_eq!(
+            mixed.manufacturing.fabrication_process,
+            FabricationProcess::FdmPolymer,
+            "Default auto-fix must preserve user FabricationProcess"
+        );
+
+        // 3. Previously unhandled high copper fill clears cleanly
+        let mut cu = DesignPreset::Qdd36R8.build();
+        cu.motor.stator_topology = super::StatorTopology::SlottedConcentrated {
+            slot_fill_factor: 0.65,
+        };
+        cu.motor.turns_per_coil = 220;
+        assert!(
+            validate_design(&cu)
+                .issues
+                .iter()
+                .any(|i| i.kind == IssueKind::CopperSlotFillExceeded)
+        );
+        cu.apply_fix_action(FixActionId::MotorSyncWindingFill);
+        assert!(
+            validate_design(&cu)
+                .issues
+                .iter()
+                .all(|i| i.kind != IssueKind::CopperSlotFillExceeded)
+        );
     }
 }

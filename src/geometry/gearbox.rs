@@ -1361,7 +1361,18 @@ fn build_cycloidal_gearbox(
     let (pin_pbr, pin_hex) = steel_surface();
     let mut ring_rollers_mesh = TriMesh::empty();
     let total_pins = c.pin_count.max(6);
-    let pin_half_deg = (c.roller_radius_mm / c.pin_circle_radius_mm.max(1.0))
+    let roller_r = if design.manufacturing.engineering_mode
+        == crate::design::EngineeringMode::CotsSnapped
+    {
+        0.5 * cots.cycloidal_ring_roller.diameter_mm
+    } else {
+        c.roller_radius_mm
+    };
+    let roller_z_mid = 0.5 * (z_gear_bot + z_gear_top);
+    let roller_half_len = (0.5 * cots.cycloidal_ring_roller_length_mm)
+        .min(0.5 * (z_gear_top - z_gear_bot) - 0.08)
+        .max(0.5);
+    let pin_half_deg = (roller_r / c.pin_circle_radius_mm.max(1.0))
         .clamp(-0.9, 0.9)
         .asin()
         .to_degrees()
@@ -1377,9 +1388,9 @@ fn build_cycloidal_gearbox(
         let pin = solid_cylinder(
             px,
             py,
-            c.roller_radius_mm,
-            z_gear_bot + 0.1,
-            z_gear_top - 0.1,
+            roller_r,
+            roller_z_mid - roller_half_len,
+            roller_z_mid + roller_half_len,
             18,
         );
         ring_rollers_mesh.append_translated(&pin, [0.0, 0.0, 0.0]);
@@ -1442,9 +1453,10 @@ fn build_cycloidal_gearbox(
                         .map(|ch| (ch.cx_mm, ch.cy_mm, ch.radius_mm, "CUT_HOLES"))
                         .collect(),
                     notes: vec![format!(
-                        "Ring Pins: {}x hardened steel Ø{:.2} mm rollers",
+                        "Ring Rollers: {}x DIN 5402 Ø{:.1} x {:.1} mm hardened steel",
                         c.pin_count,
-                        c.roller_radius_mm * 2.0
+                        cots.cycloidal_ring_roller.diameter_mm,
+                        cots.cycloidal_ring_roller_length_mm
                     )],
                 }],
             ))

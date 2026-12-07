@@ -5,15 +5,19 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use egui::{Color32, CornerRadius, LayerId, RichText, Stroke, Ui, Vec2};
 
-use crate::design::{GearboxSpec, MotorSourceMode, effective_thread_prep};
+use crate::design::{GearboxSpec, IssueSeverity, MotorSourceMode, effective_thread_prep};
 use crate::geometry::PartRole;
 
+use super::UiEditFlags;
 use super::super::state::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, HoveredPartHit, HoveredPartInfo,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, StudioState,
 };
-use super::super::theme::{font_mono_regular, font_mono_semibold, font_sans_bold, palette};
-use super::super::widgets::{ButtonTone, hero_readout_strip, key_button};
+use super::super::theme::{
+    font_mono_regular, font_mono_semibold, font_sans_bold, font_sans_medium, font_sans_regular,
+    palette,
+};
+use super::super::widgets::{ButtonTone, compact_key_button, hero_readout_strip, key_button};
 
 pub(super) fn render_hero_readout_strip(viewport_ui: &mut Ui, studio: &StudioState) {
     egui::Panel::top("hero_readouts")
@@ -72,6 +76,7 @@ pub(super) fn render_stage_overlays(
     ctx: &egui::Context,
     stage_rect: egui::Rect,
     studio: &mut StudioState,
+    flags: &mut UiEditFlags,
 ) {
     if !studio.testbench.playing
         && studio.reset_transition.is_none()
@@ -79,8 +84,8 @@ pub(super) fn render_stage_overlays(
         && stage_rect.height() > 60.0
     {
         egui::Area::new(egui::Id::new("viewport_outline_toggle"))
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(egui::pos2(stage_rect.max.x - 12.0, stage_rect.min.y + 8.0))
+            .pivot(egui::Align2::LEFT_TOP)
+            .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.min.y + 8.0))
             .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let outline_tone = if studio.show_outline {
@@ -96,9 +101,84 @@ pub(super) fn render_stage_overlays(
                 }
             });
     }
+
+    if stage_rect.width() > 260.0 && stage_rect.height() > 80.0 {
+        egui::Area::new(egui::Id::new("viewport_validation_dialogue"))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(stage_rect.max.x - 12.0, stage_rect.min.y + 8.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                if render_validation_overlay(ui, stage_rect, studio) {
+                    flags.mark_geometry();
+                }
+            });
+    }
+    let mut controls_bottom_y = stage_rect.max.y - 10.0;
+    let mut dismiss_banner = false;
+    if let Some((msg, is_err)) = &studio.status_banner
+        && stage_rect.width() > 220.0
+        && stage_rect.height() > 90.0
+    {
+        let banner_max_w = (stage_rect.width() - 24.0).clamp(180.0, 560.0);
+        let banner_resp = egui::Area::new(egui::Id::new("viewport_status_banner"))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.max.y - 10.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                ui.set_max_width(banner_max_w);
+                let (tag, col, border_col) = if *is_err {
+                    ("[ERR]", palette::SIGNAL_RED_DARK, palette::SIGNAL_RED)
+                } else {
+                    ("[OK]", palette::SAGE_GREEN_DARK, palette::BORDER)
+                };
+                egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(0xFC, 0xFB, 0xF7, 224))
+                    .stroke(Stroke::new(1.0, border_col))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tag)
+                                    .font(font_mono_semibold(10.0))
+                                    .color(col),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if compact_key_button(
+                                        ui,
+                                        "DISMISS",
+                                        ButtonTone::Neutral,
+                                        Vec2::new(48.0, 17.0),
+                                    )
+                                    .clicked()
+                                    {
+                                        dismiss_banner = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(msg)
+                                                .font(font_mono_regular(10.0))
+                                                .color(palette::GRAPHITE_TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                },
+                            );
+                        });
+                    });
+            });
+        controls_bottom_y = (banner_resp.response.rect.min.y - 5.0).min(stage_rect.max.y - 34.0);
+    }
+    if dismiss_banner {
+        studio.status_banner = None;
+    }
+
     let controls_resp = egui::Area::new(egui::Id::new("viewport_controls_hint"))
         .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.max.y - 10.0))
+        .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, controls_bottom_y))
         .order(egui::Order::Middle)
         .interactable(false)
         .show(ctx, |ui| {
@@ -495,4 +575,138 @@ pub(super) fn render_window_constraint_guard(
                     }
                 });
         });
+}
+
+fn render_validation_overlay(ui: &mut Ui, stage_rect: egui::Rect, studio: &mut StudioState) -> bool {
+    if studio.validation.is_clean() {
+        egui::Frame::NONE
+            .fill(Color32::from_rgba_unmultiplied(0xEB, 0xF3, 0xEC, 228))
+            .stroke(Stroke::new(1.0, palette::SAGE_GREEN))
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(7, 3))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "[OK] DFM READY ({})",
+                        studio.design.manufacturing.fabrication_process.short_tag()
+                    ))
+                    .font(font_mono_semibold(9.5))
+                    .color(palette::SAGE_GREEN),
+                );
+            });
+        return false;
+    }
+
+    let mut fixed = false;
+    let has_err = studio.validation.has_errors();
+    let (badge_txt, border_col, bg_col, text_col, btn_tone) = if has_err {
+        (
+            "[!] CONSTRAINT ERROR",
+            palette::SIGNAL_RED,
+            Color32::from_rgba_unmultiplied(0xFB, 0xEC, 0xEB, 236),
+            palette::SIGNAL_RED_DARK,
+            ButtonTone::PrimaryOrange,
+        )
+    } else {
+        (
+            "[~] DESIGN WARNING",
+            palette::INSTRUMENT_YELLOW,
+            Color32::from_rgba_unmultiplied(0xFC, 0xF6, 0xE1, 236),
+            palette::INSTRUMENT_YELLOW_TEXT,
+            ButtonTone::SelectedDark,
+        )
+    };
+    let card_w = (stage_rect.width() - 104.0).clamp(195.0, 266.0);
+    let has_det = studio.design.has_deterministic_issues(&studio.validation);
+    let mut chosen_action: Option<crate::design::FixActionId> = None;
+
+    egui::Frame::NONE
+        .fill(bg_col)
+        .stroke(Stroke::new(1.0, border_col))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(card_w);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(badge_txt)
+                        .font(font_mono_semibold(9.5))
+                        .color(text_col),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (hdr_lbl, hdr_tip, hdr_w) = if has_det {
+                        (
+                            "AUTO-FIX",
+                            "Fix unambiguous issues cleanly while leaving multi-choice trade-offs below for you to pick",
+                            58.0,
+                        )
+                    } else {
+                        (
+                            "USE DEFAULTS",
+                            "Apply recommended default fixes for all remaining multi-choice issues",
+                            78.0,
+                        )
+                    };
+                    if compact_key_button(ui, hdr_lbl, btn_tone, Vec2::new(hdr_w, 17.0))
+                        .on_hover_text(hdr_tip)
+                        .clicked()
+                    {
+                        if has_det {
+                            studio.design.auto_fix_deterministic();
+                        } else {
+                            studio.design.snap_gearbox_to_valid();
+                        }
+                        fixed = true;
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            for (idx, issue) in studio.validation.issues.iter().enumerate() {
+                let col = match issue.severity {
+                    IssueSeverity::Error => palette::SIGNAL_RED_DARK,
+                    IssueSeverity::Warning => palette::INSTRUMENT_YELLOW_TEXT,
+                };
+                ui.label(
+                    RichText::new(format!("- {}", issue.title))
+                        .font(font_sans_medium(10.0))
+                        .color(col),
+                );
+                ui.label(
+                    RichText::new(&issue.detail)
+                        .font(font_sans_regular(9.5))
+                        .color(palette::GRAPHITE_TEXT),
+                );
+                let opts = studio.design.fix_options_for_issue(issue);
+                if !opts.is_empty() {
+                    ui.add_space(2.0);
+                    ui.push_id(("stage_issue_fix_opts", idx), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                            for opt in &opts {
+                                let tone = if opts.len() > 1 && opt.is_recommended_default {
+                                    ButtonTone::SelectedDark
+                                } else {
+                                    ButtonTone::Neutral
+                                };
+                                if compact_key_button(ui, &opt.label, tone, Vec2::new(36.0, 17.0))
+                                    .on_hover_text(&opt.tooltip)
+                                    .clicked()
+                                {
+                                    chosen_action = Some(opt.id);
+                                }
+                            }
+                        });
+                    });
+                }
+                if idx + 1 < studio.validation.issues.len() {
+                    ui.add_space(2.0);
+                }
+            }
+        });
+
+    if let Some(action) = chosen_action {
+        studio.design.apply_fix_action(action);
+        fixed = true;
+    }
+    fixed
 }

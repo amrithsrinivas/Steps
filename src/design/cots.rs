@@ -24,6 +24,24 @@ pub struct N52shMagnetBlockSpec {
 /// Commodity sintered N52SH block magnets (Ni-Cu-Ni coated, 150 C rated).
 pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
     N52shMagnetBlockSpec {
+        sku: "N52SH-8x2.5x1.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 1.5,
+        width_mm: 2.5,
+        length_mm: 8.0,
+        mass_g: 0.23,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-10x2.5x1.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 1.5,
+        width_mm: 2.5,
+        length_mm: 10.0,
+        mass_g: 0.28,
+    },
+    N52shMagnetBlockSpec {
         sku: "N52SH-10x3x1.5",
         grade: "N52SH",
         coating: "Ni-Cu-Ni",
@@ -40,6 +58,15 @@ pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
         width_mm: 4.0,
         length_mm: 10.0,
         mass_g: 0.60,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-12x3x1.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 1.5,
+        width_mm: 3.0,
+        length_mm: 12.0,
+        mass_g: 0.41,
     },
     N52shMagnetBlockSpec {
         sku: "N52SH-12x3.5x1.5",
@@ -67,6 +94,15 @@ pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
         width_mm: 5.0,
         length_mm: 12.0,
         mass_g: 0.90,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-15x3x2.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.0,
+        width_mm: 3.0,
+        length_mm: 15.0,
+        mass_g: 0.68,
     },
     N52shMagnetBlockSpec {
         sku: "N52SH-15x4x2.0",
@@ -105,6 +141,15 @@ pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
         mass_g: 1.88,
     },
     N52shMagnetBlockSpec {
+        sku: "N52SH-20x6x2.5",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 2.5,
+        width_mm: 6.0,
+        length_mm: 20.0,
+        mass_g: 2.25,
+    },
+    N52shMagnetBlockSpec {
         sku: "N52SH-25x6x2.5",
         grade: "N52SH",
         coating: "Ni-Cu-Ni",
@@ -114,6 +159,15 @@ pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
         mass_g: 2.81,
     },
     N52shMagnetBlockSpec {
+        sku: "N52SH-25x6x3.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 3.0,
+        width_mm: 6.0,
+        length_mm: 25.0,
+        mass_g: 3.38,
+    },
+    N52shMagnetBlockSpec {
         sku: "N52SH-25x8x3.0",
         grade: "N52SH",
         coating: "Ni-Cu-Ni",
@@ -121,6 +175,51 @@ pub const N52SH_BLOCK_MAGNETS: &[N52shMagnetBlockSpec] = &[
         width_mm: 8.0,
         length_mm: 25.0,
         mass_g: 4.50,
+    },
+    N52shMagnetBlockSpec {
+        sku: "N52SH-30x8x3.0",
+        grade: "N52SH",
+        coating: "Ni-Cu-Ni",
+        thickness_mm: 3.0,
+        width_mm: 8.0,
+        length_mm: 30.0,
+        mass_g: 5.40,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EncoderDiscMagnetSpec {
+    pub sku: &'static str,
+    pub diameter_mm: f32,
+    pub thickness_mm: f32,
+    pub mass_g: f32,
+}
+
+/// Stocked N52 diametrically magnetized encoder target discs.
+pub const ENCODER_DISC_MAGNETS: &[EncoderDiscMagnetSpec] = &[
+    EncoderDiscMagnetSpec {
+        sku: "N52-ENC-D4x2.0",
+        diameter_mm: 4.0,
+        thickness_mm: 2.0,
+        mass_g: 0.19,
+    },
+    EncoderDiscMagnetSpec {
+        sku: "N52-ENC-D6x2.5",
+        diameter_mm: 6.0,
+        thickness_mm: 2.5,
+        mass_g: 0.53,
+    },
+    EncoderDiscMagnetSpec {
+        sku: "N52-ENC-D8x3.0",
+        diameter_mm: 8.0,
+        thickness_mm: 3.0,
+        mass_g: 1.13,
+    },
+    EncoderDiscMagnetSpec {
+        sku: "N52-ENC-D10x3.0",
+        diameter_mm: 10.0,
+        thickness_mm: 3.0,
+        mass_g: 1.77,
     },
 ];
 
@@ -137,6 +236,30 @@ pub struct SealSpec {
 /// Standard DIN 3760 / ISO 6194 Type-TC double-lip FKM/NBR rotary shaft seals.
 pub const SHAFT_SEALS: &[SealSpec] = &[
     SealSpec {
+        sku: "TC-15x24x5",
+        elastomer: "FKM",
+        bore_mm: 15.0,
+        od_mm: 24.0,
+        width_mm: 5.0,
+        mass_g: 2.0,
+    },
+    SealSpec {
+        sku: "TC-20x32x6",
+        elastomer: "FKM",
+        bore_mm: 20.0,
+        od_mm: 32.0,
+        width_mm: 6.0,
+        mass_g: 3.1,
+    },
+    SealSpec {
+        sku: "TC-25x37x6",
+        elastomer: "FKM",
+        bore_mm: 25.0,
+        od_mm: 37.0,
+        width_mm: 6.0,
+        mass_g: 3.7,
+    },
+    SealSpec {
         sku: "TC-30x40x5",
         elastomer: "FKM",
         bore_mm: 30.0,
@@ -145,12 +268,28 @@ pub const SHAFT_SEALS: &[SealSpec] = &[
         mass_g: 4.2,
     },
     SealSpec {
+        sku: "TC-35x47x6",
+        elastomer: "FKM",
+        bore_mm: 35.0,
+        od_mm: 47.0,
+        width_mm: 6.0,
+        mass_g: 5.1,
+    },
+    SealSpec {
         sku: "TC-40x52x5",
         elastomer: "FKM",
         bore_mm: 40.0,
         od_mm: 52.0,
         width_mm: 5.0,
         mass_g: 5.8,
+    },
+    SealSpec {
+        sku: "TC-45x58x7",
+        elastomer: "FKM",
+        bore_mm: 45.0,
+        od_mm: 58.0,
+        width_mm: 7.0,
+        mass_g: 7.4,
     },
     SealSpec {
         sku: "TC-50x65x6",
@@ -167,6 +306,14 @@ pub const SHAFT_SEALS: &[SealSpec] = &[
         od_mm: 80.0,
         width_mm: 8.0,
         mass_g: 16.0,
+    },
+    SealSpec {
+        sku: "TC-55x72x7",
+        elastomer: "FKM",
+        bore_mm: 55.0,
+        od_mm: 72.0,
+        width_mm: 7.0,
+        mass_g: 9.6,
     },
     SealSpec {
         sku: "TC-60x76x6",
@@ -1003,14 +1150,20 @@ pub struct Din6325PinSpec {
 
 pub const DIN_6325_PINS: &[Din6325PinSpec] = &[
     Din6325PinSpec {
+        diameter_mm: 1.5,
+        lengths_mm: &[4.0, 5.0, 6.0, 8.0, 10.0, 12.0],
+        press_fit_class: "m6",
+        slip_fit_class: "h6",
+    },
+    Din6325PinSpec {
         diameter_mm: 2.0,
-        lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
+        lengths_mm: &[4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
         press_fit_class: "m6",
         slip_fit_class: "h6",
     },
     Din6325PinSpec {
         diameter_mm: 2.5,
-        lengths_mm: &[6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
+        lengths_mm: &[4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0],
         press_fit_class: "m6",
         slip_fit_class: "h6",
     },
@@ -1074,6 +1227,44 @@ pub const DIN_6325_PINS: &[Din6325PinSpec] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NeedleRollerSpec {
+    pub diameter_mm: f32,
+    pub lengths_mm: &'static [f32],
+}
+
+/// Standard DIN 5402 / ISO 3096 hardened 100Cr6 bearing-steel needle rollers for cycloidal pin rings.
+pub const DIN_5402_NEEDLE_ROLLERS: &[NeedleRollerSpec] = &[
+    NeedleRollerSpec {
+        diameter_mm: 1.5,
+        lengths_mm: &[5.8, 7.8, 9.8, 11.8, 13.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 2.0,
+        lengths_mm: &[5.8, 7.8, 9.8, 11.8, 13.8, 15.8, 17.8, 19.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 2.5,
+        lengths_mm: &[5.8, 7.8, 9.8, 11.8, 13.8, 15.8, 17.8, 19.8, 21.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 3.0,
+        lengths_mm: &[7.8, 9.8, 11.8, 13.8, 15.8, 17.8, 19.8, 21.8, 23.8, 25.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 4.0,
+        lengths_mm: &[7.8, 9.8, 11.8, 13.8, 15.8, 17.8, 19.8, 21.8, 23.8, 25.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 5.0,
+        lengths_mm: &[9.8, 11.8, 13.8, 15.8, 17.8, 19.8, 21.8, 23.8, 25.8],
+    },
+    NeedleRollerSpec {
+        diameter_mm: 6.0,
+        lengths_mm: &[11.8, 13.8, 15.8, 17.8, 19.8, 21.8, 23.8, 25.8],
+    },
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CirclipKind {
     Din471External,
@@ -1089,6 +1280,35 @@ pub struct CirclipSpec {
     pub groove_dia_mm: f32,
     pub groove_width_mm: f32,
     pub groove_depth_mm: f32,
+}
+
+impl CirclipSpec {
+    /// Approximate spring-steel circlip mass (g) derived from ring dimensions and thickness.
+    pub fn approx_mass_g(&self) -> f32 {
+        let radial_band_mm = (self.nominal_d_mm * 0.065).clamp(1.0, 4.2);
+        let r_mid_cm = 0.05 * self.nominal_d_mm;
+        let area_cm2 = std::f32::consts::TAU * r_mid_cm * (radial_band_mm * 0.1) * 0.80;
+        (area_cm2 * (self.ring_thickness_mm * 0.1) * 7.85).max(0.15)
+    }
+}
+
+/// Approximate mass of a brass heat-set or stainless wire thread insert (g) by screw diameter.
+pub fn insert_unit_mass_g(nominal_d_mm: f32) -> f32 {
+    if nominal_d_mm <= 2.6 {
+        0.35
+    } else if nominal_d_mm <= 3.2 {
+        0.55
+    } else if nominal_d_mm <= 4.2 {
+        0.95
+    } else {
+        1.45
+    }
+}
+
+pub fn steel_pin_mass_g(dia_mm: f32, len_mm: f32) -> f32 {
+    let r_cm = 0.05 * dia_mm.max(0.5);
+    let l_cm = 0.1 * len_mm.max(0.5);
+    std::f32::consts::PI * r_cm * r_cm * l_cm * 7.85
 }
 
 pub const DIN_471_EXTERNAL_CIRCLIPS: &[CirclipSpec] = &[
@@ -1644,15 +1864,20 @@ pub struct ResolvedCotsBom {
     pub pcb_mount_screw_length_mm: f32,
     pub coupler_screw: &'static Din912ScrewSpec,
     pub coupler_screw_length_mm: f32,
+    pub coupler_shear_pin: &'static Din6325PinSpec,
+    pub coupler_shear_pin_length_mm: f32,
     pub dowel_pin: &'static Din6325PinSpec,
     pub dowel_pin_length_mm: f32,
     pub planet_or_output_pin: &'static Din6325PinSpec,
     pub planet_or_output_pin_length_mm: f32,
+    pub cycloidal_ring_roller: &'static NeedleRollerSpec,
+    pub cycloidal_ring_roller_length_mm: f32,
     pub planet_pin_eclip: &'static Din6799EClipSpec,
     pub rotor_shaft_circlip: &'static CirclipSpec,
     pub housing_bore_circlip: &'static CirclipSpec,
     pub output_lip_seal: &'static SealSpec,
     pub rotor_block_magnet: &'static N52shMagnetBlockSpec,
+    pub encoder_magnet: &'static EncoderDiscMagnetSpec,
     pub frameless_kit: Option<&'static FramelessMotorKit>,
     pub encoder_target_magnet: String,
     pub recommended_awg: u32,
@@ -1672,6 +1897,8 @@ impl ResolvedCotsBom {
         mounting_bolts: u32,
         output_bolts: u32,
         ring_bolts: u32,
+        has_coupler: bool,
+        alignment_pins: u32,
         is_planetary: bool,
     ) -> f32 {
         let eclip_mass = if is_planetary {
@@ -1679,13 +1906,26 @@ impl ResolvedCotsBom {
         } else {
             0.0
         };
+        let coupler_mass = if has_coupler {
+            self.coupler_screw.unit_mass_g * 4.0
+                + steel_pin_mass_g(
+                    self.coupler_shear_pin.diameter_mm,
+                    self.coupler_shear_pin_length_mm,
+                ) * 2.0
+        } else {
+            0.0
+        };
         self.housing_bolt.unit_mass_g * mounting_bolts as f32
             + self.output_bolt.unit_mass_g * output_bolts as f32
             + self.ring_bolt.unit_mass_g * ring_bolts as f32
-            + self.pcb_mount_screw.unit_mass_g * 3.0
-            + self.coupler_screw.unit_mass_g * 4.0
+            + coupler_mass
+            + steel_pin_mass_g(self.dowel_pin.diameter_mm, self.dowel_pin_length_mm)
+                * alignment_pins as f32
+            + self.housing_bore_circlip.approx_mass_g()
+            + self.rotor_shaft_circlip.approx_mass_g()
             + eclip_mass
             + self.output_lip_seal.mass_g
+            + self.encoder_magnet.mass_g
     }
 }
 
@@ -1702,21 +1942,68 @@ pub fn nearest_n52sh_block_magnet(
     pole_pitch_mm: f32,
     target_thick_mm: f32,
 ) -> &'static N52shMagnetBlockSpec {
-    let max_w = (pole_pitch_mm * 0.90).max(2.8);
+    let max_w = (pole_pitch_mm * 0.90).max(2.5);
     N52SH_BLOCK_MAGNETS
         .iter()
         .min_by(|a, b| {
-            let pen_a = if a.width_mm > max_w { 40.0 } else { 0.0 }
-                + (a.length_mm - target_len_mm).abs() * 1.4
+            let len_pen_a = if a.length_mm > target_len_mm + 0.4 {
+                60.0 + (a.length_mm - target_len_mm) * 3.0
+            } else {
+                (target_len_mm - a.length_mm).abs() * 1.4
+            };
+            let len_pen_b = if b.length_mm > target_len_mm + 0.4 {
+                60.0 + (b.length_mm - target_len_mm) * 3.0
+            } else {
+                (target_len_mm - b.length_mm).abs() * 1.4
+            };
+            let pen_a = if a.width_mm > max_w { 45.0 } else { 0.0 }
+                + len_pen_a
                 + (a.thickness_mm - target_thick_mm).abs() * 4.5
                 + (a.width_mm - pole_pitch_mm * 0.72).abs();
-            let pen_b = if b.width_mm > max_w { 40.0 } else { 0.0 }
-                + (b.length_mm - target_len_mm).abs() * 1.4
+            let pen_b = if b.width_mm > max_w { 45.0 } else { 0.0 }
+                + len_pen_b
                 + (b.thickness_mm - target_thick_mm).abs() * 4.5
                 + (b.width_mm - pole_pitch_mm * 0.72).abs();
             pen_a.total_cmp(&pen_b)
         })
-        .unwrap_or(&N52SH_BLOCK_MAGNETS[3])
+        .unwrap_or(&N52SH_BLOCK_MAGNETS[6])
+}
+
+pub fn nearest_encoder_magnet(target_dia_mm: f32) -> &'static EncoderDiscMagnetSpec {
+    ENCODER_DISC_MAGNETS
+        .iter()
+        .min_by(|a, b| {
+            (a.diameter_mm - target_dia_mm)
+                .abs()
+                .total_cmp(&(b.diameter_mm - target_dia_mm).abs())
+        })
+        .unwrap_or(&ENCODER_DISC_MAGNETS[1])
+}
+
+pub fn nearest_din5402_roller(dia_mm: f32) -> &'static NeedleRollerSpec {
+    DIN_5402_NEEDLE_ROLLERS
+        .iter()
+        .min_by(|a, b| {
+            (a.diameter_mm - dia_mm)
+                .abs()
+                .total_cmp(&(b.diameter_mm - dia_mm).abs())
+        })
+        .unwrap_or(&DIN_5402_NEEDLE_ROLLERS[3])
+}
+
+pub fn snap_needle_roller_length(spec: &'static NeedleRollerSpec, max_len_mm: f32) -> f32 {
+    spec.lengths_mm
+        .iter()
+        .copied()
+        .filter(|&l| l <= max_len_mm + 0.05)
+        .max_by(|a, b| a.total_cmp(b))
+        .unwrap_or_else(|| {
+            spec.lengths_mm
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - max_len_mm).abs().total_cmp(&(b - max_len_mm).abs()))
+                .unwrap_or(9.8)
+        })
 }
 
 pub fn nearest_shaft_seal(shaft_od_mm: f32, housing_id_mm: f32) -> &'static SealSpec {
@@ -1920,13 +2207,20 @@ pub fn resolve_cots_bom_with_emag(
 ) -> ResolvedCotsBom {
     let housing_bolt = nearest_din912(design.housing.mounting_bolt_dia_mm);
     let output_bolt = nearest_din912(design.housing.output_bolt_dia_mm);
-    let ring_bolt = if housing_id_mm >= 90.0 {
+    let ring_wall_est =
+        0.5 * (housing_id_mm - (design.gearbox.min_housing_id_mm() - 1.0)).max(2.0);
+    let ring_bolt = if ring_wall_est >= 7.5 {
         &DIN_912_SCREWS[2] // M4
-    } else {
+    } else if ring_wall_est >= 5.2 {
         &DIN_912_SCREWS[1] // M3
+    } else {
+        &DIN_912_SCREWS[0] // M2.5
     };
     let pcb_mount_screw = &DIN_912_SCREWS[0]; // M2.5
-    let coupler_screw = if design.gearbox.input_bore_mm() >= 10.0 {
+    let peak_motor_torque_nm = design.motor.peak_current_a * design.motor.kt_nm_per_a();
+    let coupler_screw = if design.gearbox.input_bore_mm() >= 14.0 && peak_motor_torque_nm >= 12.0 {
+        &DIN_912_SCREWS[2] // M4
+    } else if design.gearbox.input_bore_mm() >= 8.0 || peak_motor_torque_nm >= 3.5 {
         &DIN_912_SCREWS[1] // M3
     } else {
         &DIN_912_SCREWS[0] // M2.5
@@ -1965,12 +2259,25 @@ pub fn resolve_cots_bom_with_emag(
     let planet_or_output_pin = nearest_din6325_pin(raw_pin_dia);
     let planet_or_output_pin_length_mm = snap_pin_length(planet_or_output_pin, raw_pin_len);
 
-    let dowel_pin = if housing_id_mm >= 90.0 {
-        &DIN_6325_PINS[3] // 4 mm
-    } else {
-        &DIN_6325_PINS[2] // 3 mm
+    let (cycloidal_ring_roller, cycloidal_ring_roller_length_mm) = match &design.gearbox {
+        GearboxSpec::Cycloidal(c) => {
+            let roller = nearest_din5402_roller(c.roller_radius_mm * 2.0);
+            let len = snap_needle_roller_length(roller, (c.total_stack_width_mm() - 0.1).max(4.0));
+            (roller, len)
+        }
+        GearboxSpec::Planetary(_) => (&DIN_5402_NEEDLE_ROLLERS[2], 9.8),
     };
-    let dowel_pin_length_mm = snap_pin_length(dowel_pin, 10.0);
+
+    let dowel_target_d = (design.housing.flange_thickness_mm * 0.58)
+        .min(design.housing.wall_thickness_mm * 0.58)
+        .clamp(2.0, 4.0);
+    let dowel_pin = nearest_din6325_pin(dowel_target_d);
+    let dowel_pin_length_mm =
+        snap_pin_length(dowel_pin, design.housing.flange_thickness_mm + 4.5);
+
+    let coupler_shear_pin = nearest_din6325_pin(dowel_pin.diameter_mm.min(2.5));
+    let coupler_shear_pin_length_mm =
+        snap_pin_length(coupler_shear_pin, (2.4 + design.housing.axial_clearance_mm).max(4.0));
 
     let rotor_shaft_circlip = nearest_din471_circlip(rotor_bearing.bore_mm);
     let housing_bore_circlip = nearest_din472_circlip(main_output_bearing.od_mm);
@@ -1979,23 +2286,19 @@ pub fn resolve_cots_bom_with_emag(
         nearest_shaft_seal(main_output_bearing.bore_mm, main_output_bearing.od_mm);
 
     let pole_count = (design.motor.pole_pairs.clamp(6, 24) * 2) as usize;
-    let bell_or = 0.5 * (design.motor.stator_od_mm + 10.0);
-    let bi_t = design
-        .manufacturing
-        .rotor_back_iron_thickness_mm
-        .clamp(1.5, 3.2);
-    let bell_ir = (bell_or - bi_t).max(0.5 * design.motor.stator_od_mm + 2.1);
-    let mag_ir = (0.5 * design.motor.stator_od_mm + 0.65).max(4.0);
+    let mag_ir = (0.5 * design.motor.stator_od_mm + BEARINGS_MAGNET_GAP_DEFAULT_MM).max(4.0);
     let pole_pitch_mm = std::f32::consts::TAU * mag_ir / pole_count as f32;
-    let target_mag_t = (bell_ir - mag_ir).clamp(1.2, 3.2);
+    let rad_span = (0.5 * (design.motor.stator_od_mm - design.motor.stator_id_mm)).max(4.0);
+    let target_mag_t = (rad_span * 0.16).clamp(1.5, 3.0);
     let rotor_block_magnet =
         nearest_n52sh_block_magnet(design.motor.stator_height_mm, pole_pitch_mm, target_mag_t);
+    let encoder_magnet = nearest_encoder_magnet(design.manufacturing.encoder_magnet_dia_mm);
 
     let housing_bolt_length_mm = snap_screw_length_mm(design.housing.flange_thickness_mm + 7.5);
     let output_bolt_length_mm = snap_screw_length_mm(design.housing.flange_thickness_mm + 5.5);
     let ring_bolt_length_mm = snap_screw_length_mm(design.gearbox.face_width_total_mm() + 5.0);
     let pcb_mount_screw_length_mm = snap_screw_length_mm(6.0);
-    let coupler_screw_length_mm = snap_screw_length_mm(8.0);
+    let coupler_screw_length_mm = snap_screw_length_mm(6.0 + design.housing.axial_clearance_mm);
 
     let frameless_kit = match &design.manufacturing.motor_source {
         MotorSourceMode::FramelessCotsKit { kit_sku } => find_frameless_kit(kit_sku)
@@ -2022,20 +2325,24 @@ pub fn resolve_cots_bom_with_emag(
         pcb_mount_screw_length_mm,
         coupler_screw,
         coupler_screw_length_mm,
+        coupler_shear_pin,
+        coupler_shear_pin_length_mm,
         dowel_pin,
         dowel_pin_length_mm,
         planet_or_output_pin,
         planet_or_output_pin_length_mm,
+        cycloidal_ring_roller,
+        cycloidal_ring_roller_length_mm,
         planet_pin_eclip,
         rotor_shaft_circlip,
         housing_bore_circlip,
         output_lip_seal,
         rotor_block_magnet,
+        encoder_magnet,
         frameless_kit,
         encoder_target_magnet: format!(
-            "N52 Diametrically Magnetized Disc Ø{:.1}x{:.1} mm",
-            design.manufacturing.encoder_magnet_dia_mm,
-            design.manufacturing.encoder_magnet_thickness_mm
+            "{} (N52 Diametric Disc Ø{:.1}x{:.1} mm)",
+            encoder_magnet.sku, encoder_magnet.diameter_mm, encoder_magnet.thickness_mm
         ),
         recommended_awg,
         recommended_strands,

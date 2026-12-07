@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use crate::design::{
     ActuatorDesign, GearboxSpec, MotorSourceMode, ResolvedThreadPrep, ValidationReport,
-    effective_thread_prep, screw_hole_spec, validate_design,
+    effective_thread_prep, insert_unit_mass_g, screw_hole_spec, validate_design,
 };
 use crate::geometry::pcb::pcb_mechanical_layout_with_cots;
 
@@ -88,8 +88,10 @@ pub fn format_cots_bom_csv_with_report(
         (report.mass.carrier_g - carrier_pin_unit_g * pin_qty as f32).max(1.0);
     let cyc_roller_total_g = match &design.gearbox {
         GearboxSpec::Cycloidal(c) => {
-            steel_cylinder_mass_g(c.roller_radius_mm * 2.0, c.total_stack_width_mm() - 0.2)
-                * c.pin_count as f32
+            steel_cylinder_mass_g(
+                cots.cycloidal_ring_roller.diameter_mm,
+                cots.cycloidal_ring_roller_length_mm,
+            ) * c.pin_count as f32
         }
         _ => 0.0,
     };
@@ -349,54 +351,39 @@ pub fn format_cots_bom_csv_with_report(
             cots.coupler_screw.unit_mass_g,
             "Locks RotorBell front plate to Sun/Cam hub",
         );
-        let shear_pin_d = cots.dowel_pin.diameter_mm.min(2.5);
-        let shear_pin_len = (2.4 + design.housing.axial_clearance_mm).clamp(3.0, 6.0);
+        let shear_pin_d = cots.coupler_shear_pin.diameter_mm;
+        let shear_pin_len = cots.coupler_shear_pin_length_mm;
         row(
             "BUY (Dowel Pin)",
             "Rotor Coupler Shear Pins",
-            &format!("DIN 6325 Ø{:.1} x {:.0} mm", shear_pin_d, shear_pin_len),
+            &format!("DIN 6325 Ø{:.1} x {:.1} mm", shear_pin_d, shear_pin_len),
             2,
             &format!(
-                "Hardened steel Ø{:.1} x {:.0} mm",
+                "Hardened steel Ø{:.1} x {:.1} mm",
                 shear_pin_d, shear_pin_len
             ),
             steel_cylinder_mass_g(shear_pin_d, shear_pin_len),
             "Positive shear drive linking RotorBell to Sun/Cam hub",
         );
     }
-    row(
-        "BUY (Fastener)",
-        "Driver PCB Standoff Screws",
-        &format!(
-            "DIN 912 {} x {:.0} (A2 SS)",
-            cots.pcb_mount_screw.label, cots.pcb_mount_screw_length_mm
-        ),
-        3,
-        &format!(
-            "M2.5 x {:.0} mm + Nylon Washers",
-            cots.pcb_mount_screw_length_mm
-        ),
-        cots.pcb_mount_screw.unit_mass_g,
-        "Isolates FOC board from metal standoffs",
-    );
 
     if matches!(
         prep,
         ResolvedThreadPrep::HeatSetBrassInsert | ResolvedThreadPrep::HelicoilInsert
     ) {
         let coupler_inserts = if has_coupler { 4 } else { 0 };
-        let insert_qty = mnt_bolt_qty + out_bolt_qty + 3 + coupler_inserts;
+        let insert_qty = mnt_bolt_qty + out_bolt_qty + coupler_inserts;
         row(
-            "Thread Insert",
+            "BUY (Thread Insert)",
             "Female Thread Reinforcement",
             prep.label(),
             insert_qty,
             &format!(
-                "Mixed {} / {} / {} / M2.5",
+                "Mechanical {} / {} / {}",
                 cots.housing_bolt.label, cots.output_bolt.label, cots.coupler_screw.label
             ),
-            0.65,
-            "Press/install per machining_tolerances.csv bore sizes",
+            insert_unit_mass_g(cots.housing_bolt.nominal_d_mm),
+            "Press/install per machining_tolerances.csv bore sizes (PCB hardware excluded)",
         );
     }
 
@@ -444,29 +431,25 @@ pub fn format_cots_bom_csv_with_report(
         &pin_mating,
     );
     if let GearboxSpec::Cycloidal(c) = &design.gearbox {
-        let roller_len = c.total_stack_width_mm() - 0.2;
+        let r_d = cots.cycloidal_ring_roller.diameter_mm;
+        let r_len = cots.cycloidal_ring_roller_length_mm;
         row(
-            "Roller Pin",
-            "Cycloidal Outer Ring Pins",
-            &format!(
-                "DIN 5402 Needle/Dowel Ø{:.2} x {:.1} mm",
-                c.roller_radius_mm * 2.0,
-                roller_len
-            ),
+            "BUY (Needle Roller)",
+            "Cycloidal Outer Ring Rollers",
+            &format!("DIN 5402 Ø{:.1}x{:.1}", r_d, r_len),
             c.pin_count,
             &format!(
-                "Ø{:.2} mm @ R{:.2} mm",
-                c.roller_radius_mm * 2.0,
-                c.pin_circle_radius_mm
+                "DIN 5402 Ø{:.1} x {:.1} mm @ R{:.2} mm",
+                r_d, r_len, c.pin_circle_radius_mm
             ),
-            steel_cylinder_mass_g(c.roller_radius_mm * 2.0, roller_len),
-            "Drops into Pin Ring Insert pockets",
+            steel_cylinder_mass_g(r_d, r_len),
+            "100Cr6 hardened steel needle rollers seated in Pin Ring Insert pockets",
         );
     }
 
     // 4. Retaining Circlips & Encoder Target Magnet
     row(
-        "Circlip",
+        "BUY (Circlip)",
         "Output Bearing Retention",
         cots.housing_bore_circlip.sku,
         1,
@@ -474,7 +457,7 @@ pub fn format_cots_bom_csv_with_report(
             "DIN 472 Internal Ø{:.0} (s={:.2} mm)",
             cots.housing_bore_circlip.nominal_d_mm, cots.housing_bore_circlip.ring_thickness_mm
         ),
-        1.8,
+        cots.housing_bore_circlip.approx_mass_g(),
         "Snaps into front housing groove",
     );
     if matches!(design.gearbox, GearboxSpec::Planetary(_)) {
@@ -494,7 +477,7 @@ pub fn format_cots_bom_csv_with_report(
         );
     }
     row(
-        "Circlip",
+        "BUY (Circlip)",
         "Rotor Shaft Retention",
         cots.rotor_shaft_circlip.sku,
         1,
@@ -502,20 +485,19 @@ pub fn format_cots_bom_csv_with_report(
             "DIN 471 External Ø{:.0} (s={:.2} mm)",
             cots.rotor_shaft_circlip.nominal_d_mm, cots.rotor_shaft_circlip.ring_thickness_mm
         ),
-        0.9,
+        cots.rotor_shaft_circlip.approx_mass_g(),
         "Retains rotor bearing on shaft journal",
     );
     row(
-        "Sensor Magnet",
+        "BUY (Sensor Magnet)",
         "Magnetic Encoder Target",
-        &cots.encoder_target_magnet,
+        cots.encoder_magnet.sku,
         1,
         &format!(
             "Ø{:.1}x{:.1} mm Diametric N52",
-            design.manufacturing.encoder_magnet_dia_mm,
-            design.manufacturing.encoder_magnet_thickness_mm
+            cots.encoder_magnet.diameter_mm, cots.encoder_magnet.thickness_mm
         ),
-        0.55,
+        cots.encoder_magnet.mass_g,
         "Loctite 609 into RotorBell rear center pocket",
     );
 
@@ -575,22 +557,34 @@ pub fn format_cots_bom_csv_with_report(
                 mag_note,
             );
             row(
-                "Magnet Wire (Winding Spec)",
-                "Stator Phase Windings (Not Custom Fab)",
-                &format!(
-                    "AWG {} x{} Strands 200C Enamel Copper",
-                    report.emag.wire_spec.awg, report.emag.strands_in_hand
-                ),
+                "MAKE (Custom Wind)",
+                "Stator Phase Windings",
+                &format!("{}N{}P Wound Coil Assembly", m.slot_count, m.pole_pairs * 2),
                 1,
                 &format!(
-                    "{} turns/tooth ({}Y) | {:.1} m total wire | {:.0}% slot fill",
+                    "{} turns/tooth ({}Y) | AWG {} x{} | {:.0}% slot fill",
                     report.emag.turns_per_coil,
                     report.emag.parallel_paths,
-                    report.emag.wire_length_total_m,
+                    report.emag.wire_spec.awg,
+                    report.emag.strands_in_hand,
                     report.emag.actual_copper_fill * 100.0
                 ),
                 report.mass.windings_g,
-                "Wind onto stator_lamination.dxf stack with Nomex liners",
+                "Wind directly onto stator_lamination.dxf stack with Nomex liners",
+            );
+            row(
+                "BUY (Magnet Wire)",
+                "Enamel Magnet Wire Spool",
+                &format!("NEMA MW-35C AWG {} (200C)", report.emag.wire_spec.awg),
+                1,
+                &format!(
+                    "{:.1} m bare wire ({:.1} m w/ 10% lead margin) x{} strands",
+                    report.emag.wire_length_total_m,
+                    report.emag.wire_length_total_m * 1.10,
+                    report.emag.strands_in_hand
+                ),
+                0.0,
+                "Raw magnet wire purchase (copper mass counted in Stator Phase Windings row)",
             );
         }
     }
@@ -602,8 +596,8 @@ pub fn format_cots_bom_csv_with_report(
         "Custom/COTS 3-Phase FOC (AS5048A/MT6816)",
         1,
         "See dxf/pcb_mechanical_outline.dxf",
-        report.mass.driver_board_g,
-        "Only mechanical outline/standoffs exported",
+        0.0,
+        "PCB & standoff hardware excluded from mechanical Make/Buy BOM totals",
     );
     row(
         "Consumable",

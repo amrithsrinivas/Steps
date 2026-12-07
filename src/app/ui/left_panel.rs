@@ -3,19 +3,18 @@
 //! edits (`flags.mark_analysis_only()`) so non-geometric slider drags never trigger 3D CAD rebuilds.
 
 use bevy_egui::egui;
-use egui::{Color32, CornerRadius, RichText, Stroke, Ui, Vec2};
+use egui::{CornerRadius, RichText, Stroke, Ui, Vec2};
 
 use crate::design::{
     BuildStyle, EngineeringMode, FRAMELESS_MOTOR_KITS, FabricationProcess, GearboxKind,
-    GearboxSpec, IssueSeverity, MaterialPreset, MotorSourceMode, PartFabMethod, StatorKind,
-    StatorTopology, ThreadPrep, effective_thread_prep, synthesize_from_requirements,
+    GearboxSpec, MaterialPreset, MotorSourceMode, PartFabMethod, StatorKind, StatorTopology,
+    ThreadPrep, effective_thread_prep, synthesize_from_requirements,
 };
 use crate::geometry::PartRole;
 
 use super::super::state::{LeftTab, StudioState};
 use super::super::theme::{
-    font_mono_medium, font_mono_regular, font_mono_semibold, font_sans_medium, font_sans_regular,
-    palette,
+    font_mono_medium, font_mono_regular, font_mono_semibold, font_sans_medium, palette,
 };
 use super::super::widgets::{
     ButtonTone, collapsible_section_header, component_table_row, int_stepper, key_button,
@@ -91,10 +90,6 @@ fn render_config_tab(ui: &mut Ui, studio: &mut StudioState, flags: &mut UiEditFl
         }
     });
     ui.add_space(4.0);
-
-    if render_readiness_card(ui, studio) {
-        flags.mark_geometry();
-    }
 
     let synth_summary = format!(
         "{:.0}Nm / {:.0}RPM @ {:.0}V",
@@ -511,10 +506,6 @@ fn render_config_tab(ui: &mut Ui, studio: &mut StudioState, flags: &mut UiEditFl
 }
 
 fn render_advanced_tab(ui: &mut Ui, studio: &mut StudioState, flags: &mut UiEditFlags) {
-    if render_readiness_card(ui, studio) {
-        flags.mark_geometry();
-    }
-
     let mut gb_kind_adv = studio.design.gearbox.kind();
     ui.horizontal(|ui| {
         ui.label(
@@ -1252,92 +1243,6 @@ fn render_components_tab(ui: &mut Ui, studio: &mut StudioState) {
                 });
             }
         });
-}
-
-fn render_readiness_card(ui: &mut Ui, studio: &mut StudioState) -> bool {
-    if studio.validation.is_clean() {
-        egui::Frame::NONE
-            .fill(Color32::from_rgb(0xEB, 0xF3, 0xEC))
-            .stroke(Stroke::new(1.0, palette::SAGE_GREEN))
-            .corner_radius(CornerRadius::same(3))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!(
-                        "[OK] DFM READY ({})",
-                        studio.design.manufacturing.fabrication_process.short_tag()
-                    ))
-                    .font(font_mono_semibold(10.5))
-                    .color(palette::SAGE_GREEN),
-                );
-            });
-        ui.add_space(4.0);
-        return false;
-    }
-    let mut fixed = false;
-    let has_err = studio.validation.has_errors();
-    let (badge_txt, border_col, bg_col, text_col, btn_tone) = if has_err {
-        (
-            "[!] CONSTRAINT ERROR",
-            palette::SIGNAL_RED,
-            Color32::from_rgb(0xFB, 0xEC, 0xEB),
-            palette::SIGNAL_RED_DARK,
-            ButtonTone::PrimaryOrange,
-        )
-    } else {
-        (
-            "[~] DESIGN WARNING",
-            palette::INSTRUMENT_YELLOW,
-            Color32::from_rgb(0xFC, 0xF6, 0xE1),
-            palette::INSTRUMENT_YELLOW_TEXT,
-            ButtonTone::SelectedDark,
-        )
-    };
-    egui::Frame::NONE
-        .fill(bg_col)
-        .stroke(Stroke::new(1.0, border_col))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(badge_txt)
-                        .font(font_mono_semibold(10.5))
-                        .color(text_col),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if key_button(ui, "AUTO-FIX", btn_tone, Vec2::new(68.0, 20.0))
-                        .on_hover_text(
-                            "Adjust gear teeth and coupled clearances to the nearest valid allowed values",
-                        )
-                        .clicked()
-                    {
-                        studio.design.snap_gearbox_to_valid();
-                        fixed = true;
-                    }
-                });
-            });
-            ui.add_space(2.0);
-            for issue in &studio.validation.issues {
-                let col = match issue.severity {
-                    IssueSeverity::Error => palette::SIGNAL_RED_DARK,
-                    IssueSeverity::Warning => palette::INSTRUMENT_YELLOW_TEXT,
-                };
-                ui.label(
-                    RichText::new(format!("- {}", issue.title))
-                        .font(font_sans_medium(11.5))
-                        .color(col),
-                );
-                ui.label(
-                    RichText::new(&issue.detail)
-                        .font(font_sans_regular(11.0))
-                        .color(palette::GRAPHITE_TEXT),
-                );
-            }
-        });
-    fixed
 }
 
 fn material_dropdown_row(

@@ -1,5 +1,5 @@
 use super::cots::{
-    BearingSeries, ResolvedCotsBom, nearest_din6325_pin, resolve_cots_bom_with_emag,
+    BearingSeries, ResolvedCotsBom, nearest_din5402_roller, resolve_cots_bom_with_emag,
 };
 use super::emag::{EmagAnalysis, analyze_stator_emag};
 use super::params::{
@@ -12,11 +12,110 @@ pub enum IssueSeverity {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HousingPartKind {
+    RingHousing,
+    RotorBell,
+    RearEndbell,
+    PlanetCarrier,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IssueKind {
+    // Planetary
+    SunTeethTooSmall,
+    PlanetTeethTooSmall,
+    PlanetaryCenterDistanceMismatch,
+    ZeroPlanetsConfigured,
+    EqualSpacingAssemblyFailed,
+    AdjacentPlanetsCollide,
+    SunToothUndercut,
+    PlanetToothUndercut,
+    SunBoreWallThin,
+    PlanetBoreWallThin,
+    MotorOdWiderThanRingGear,
+    OutputBoltCircleOverlapPlanets,
+    // Cycloidal
+    TooFewCycloidLobes,
+    CycloidPinLobeMismatch,
+    CycloidLobeCusp,
+    CycloidHighPressureAngle,
+    OuterRingRollersCollide,
+    RollerRadiusUndercut,
+    EccentricCamWallThin,
+    OutputHolesBreakEccentricBore,
+    OutputHolesBreakLobes,
+    TooFewOutputCarrierPins,
+    AdjacentOutputPinHolesOverlap,
+    SingleDiscUnbalance,
+    MotorOdWiderThanPinRing,
+    // Stator & EMAG
+    InvalidStatorRadialGeometry,
+    NonSymmetricThreePhaseSlots,
+    UnbalancedSlotPoleCombination,
+    InvalidDistributedCoilSpan,
+    LongDistributedEndTurnOverhang,
+    NonSymmetricToroidalSlots,
+    ToroidalBuildExceedsAnnulus,
+    ToroidalTurnsFoulShaftHub,
+    SlotlessInsufficientBackIron,
+    CopperSlotFillExceeded,
+    RotorBackIronSaturates,
+    StatorToothOrYokeSaturates,
+    BlockMagnetExceedsPolePitch,
+    BlockMagnetExceedsBellCavity,
+    BlockMagnetExceedsBellWall,
+    // Housing, COTS, Bearings, Process & Safety Margins
+    BlindInternalRingTeethCnc,
+    HousingFlangeThin,
+    HousingCounterboreShallow,
+    EndbellOdBreaksMountingBolts,
+    EndbellEdgeMarginTight,
+    OutputBearingOdExceedsHousing,
+    RotorBearingRadialClearanceTight,
+    FineModuleForFdm,
+    NonCatalogPlanetBearingBore,
+    NonCatalogCamBearingOd,
+    NonCatalogCycloidRollerDia,
+    CycloidRollerExceedsStackWidth,
+    OutputSealBoreMismatch,
+    HelicalGearIncompatibleWith2D,
+    PartCannotBeStamped(HousingPartKind),
+    PartNeeds3DPocketsBeyondWireEdm(HousingPartKind),
+    RingInsertExceedsStampingThickness,
+    GearsExceedStampingThickness,
+    SteppedSunCamExceedsStampingThickness,
+    ShortOutputBearingLife,
+    LowOutputPinShearMargin,
+    LowCouplerFrictionMargin,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationIssue {
+    pub kind: IssueKind,
     pub severity: IssueSeverity,
     pub title: String,
     pub detail: String,
+}
+
+impl ValidationIssue {
+    fn error(kind: IssueKind, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            severity: IssueSeverity::Error,
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+
+    fn warning(kind: IssueKind, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            severity: IssueSeverity::Warning,
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,8 +235,7 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     let m = &design.motor;
     let h = &design.housing;
 
-    // Outrunner radial build: stator_od + 2*(airgap 0.6 + magnet 2.2 + rotor_shell 2.2)
-    let rotor_bell_od = m.stator_od_mm + 10.0;
+    let rotor_bell_od = design.effective_rotor_bell_od_mm();
     let driver_bay_mm = (m.stator_od_mm * 0.10).clamp(6.5, 11.0);
     let rotor_bell_height = m.rotor_bell_height_mm();
     let gear_face_total = design.gearbox.face_width_total_mm();
@@ -179,128 +277,127 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             let h_id = (r_root + 2.2).max(rotor_bell_od + 3.0);
 
             if g.sun_teeth < 8 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Sun tooth count too small".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::SunTeethTooSmall,
+                    "Sun tooth count too small",
+                    format!(
                         "Sun has {} teeth; minimum practical pinion is 8 teeth.",
                         g.sun_teeth
                     ),
-                });
+                ));
             }
             if g.planet_teeth < 8 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Planet tooth count too small".to_string(),
-                    detail: format!("Planet has {} teeth; minimum is 8 teeth.", g.planet_teeth),
-                });
+                issues.push(ValidationIssue::error(
+                    IssueKind::PlanetTeethTooSmall,
+                    "Planet tooth count too small",
+                    format!("Planet has {} teeth; minimum is 8 teeth.", g.planet_teeth),
+                ));
             }
             let expected_ring = g.sun_teeth + 2 * g.planet_teeth;
             if g.ring_teeth != expected_ring {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Planetary center-distance mismatch".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::PlanetaryCenterDistanceMismatch,
+                    "Planetary center-distance mismatch",
+                    format!(
                         "Ring teeth Z_r ({}) must equal Z_s + 2*Z_p ({}).",
                         g.ring_teeth, expected_ring
                     ),
-                });
+                ));
             }
             if g.num_planets == 0 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Zero planets configured".to_string(),
-                    detail: "At least 1 planet gear is required (3+ recommended for load sharing)."
-                        .to_string(),
-                });
+                issues.push(ValidationIssue::error(
+                    IssueKind::ZeroPlanetsConfigured,
+                    "Zero planets configured",
+                    "At least 1 planet gear is required (3+ recommended for load sharing).",
+                ));
             } else if !(g.sun_teeth + g.ring_teeth).is_multiple_of(g.num_planets) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Equal-spacing assembly condition failed".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::EqualSpacingAssemblyFailed,
+                    "Equal-spacing assembly condition failed",
+                    format!(
                         "(Z_s + Z_r) = {} is not divisible by N_p = {}; planets cannot mesh symmetrically.",
                         g.sun_teeth + g.ring_teeth,
                         g.num_planets
                     ),
-                });
+                ));
             }
             if g.num_planets > 1 && tip_clr <= 0.25 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Adjacent planet gears collide".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::AdjacentPlanetsCollide,
+                    "Adjacent planet gears collide",
+                    format!(
                         "Planet tip-to-tip clearance is {:.2} mm (need > 0.25 mm). Reduce planet teeth or num_planets.",
                         tip_clr
                     ),
-                });
+                ));
             }
             let alpha_rad = g.pressure_angle_deg.to_radians();
             let sin_a = alpha_rad.sin().max(0.1);
             let min_no_undercut = 2.0 / (sin_a * sin_a);
             let sun_eff = g.sun_teeth as f32 + 2.0 * g.profile_shift_sun / (sin_a * sin_a);
             if sun_eff < min_no_undercut - 0.5 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Sun gear tooth undercut risk".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::SunToothUndercut,
+                    "Sun gear tooth undercut risk",
+                    format!(
                         "Z_s={} with x_s={:.2} is below undercut limit ({:.1}). Increase sun teeth or profile shift.",
                         g.sun_teeth, g.profile_shift_sun, min_no_undercut
                     ),
-                });
+                ));
             }
             let planet_eff = g.planet_teeth as f32 + 2.0 * g.profile_shift_planet / (sin_a * sin_a);
             if planet_eff < min_no_undercut - 0.5 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Planet gear tooth undercut risk".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::PlanetToothUndercut,
+                    "Planet gear tooth undercut risk",
+                    format!(
                         "Z_p={} with x_p={:.2} is below undercut limit ({:.1}). Increase planet teeth or profile shift.",
                         g.planet_teeth, g.profile_shift_planet, min_no_undercut
                     ),
-                });
+                ));
             }
             if s_root - g.sun_bore_mm < 1.6 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Sun gear bore wall too thin".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::SunBoreWallThin,
+                    "Sun gear bore wall too thin",
+                    format!(
                         "Sun root dia ({:.2} mm) minus bore ({:.2} mm) leaves < 0.8 mm radial wall.",
                         s_root, g.sun_bore_mm
                     ),
-                });
+                ));
             }
             if p_root - g.planet_bore_mm < 2.4 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Planet gear bore wall too thin".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::PlanetBoreWallThin,
+                    "Planet gear bore wall too thin",
+                    format!(
                         "Planet root dia ({:.2} mm) minus bore ({:.2} mm) leaves < 1.2 mm radial wall.",
                         p_root, g.planet_bore_mm
                     ),
-                });
+                ));
             }
             if rotor_bell_od > r_root + 1.5 && h_id > r_root + 4.0 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Motor OD wider than ring gear".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::MotorOdWiderThanRingGear,
+                    "Motor OD wider than ring gear",
+                    format!(
                         "Rotor bell OD ({:.1} mm) exceeds ring root ({:.1} mm); housing stepped up to {:.1} mm.",
                         rotor_bell_od,
                         r_root,
                         h_id + 2.0 * h.wall_thickness_mm
                     ),
-                });
+                ));
             }
             if h.output_bolt_circle_mm * 0.5 > orb + g.planet_bore_mm * 0.4 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Output bolt circle may overlap planet pins".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::OutputBoltCircleOverlapPlanets,
+                    "Output bolt circle may overlap planet pins",
+                    format!(
                         "Output BCD ({:.1} mm) is close to planet orbit diameter ({:.1} mm).",
                         h.output_bolt_circle_mm,
                         orb * 2.0
                     ),
-                });
+                ));
             }
 
             (
@@ -335,133 +432,132 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             let lobe_valley_r = c.pin_circle_radius_mm - c.eccentricity_mm - c.roller_radius_mm;
 
             if c.num_lobes < 5 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Too few cycloidal lobes".to_string(),
-                    detail: format!("Lobes N={} must be at least 5.", c.num_lobes),
-                });
+                issues.push(ValidationIssue::error(
+                    IssueKind::TooFewCycloidLobes,
+                    "Too few cycloidal lobes",
+                    format!("Lobes N={} must be at least 5.", c.num_lobes),
+                ));
             }
             if c.pin_count != c.num_lobes + 1 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Cycloid pin-lobe count mismatch".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::CycloidPinLobeMismatch,
+                    "Cycloid pin-lobe count mismatch",
+                    format!(
                         "Ring pins ({}) must equal lobes + 1 ({}) for single-stage cycloidal indexing.",
                         c.pin_count,
                         c.num_lobes + 1
                     ),
-                });
+                ));
             }
             if curvature_k1 >= 0.88 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Cycloid lobe cusp / undercutting".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::CycloidLobeCusp,
+                    "Cycloid lobe cusp / undercutting",
+                    format!(
                         "Curvature factor e*Z/Rp = {:.2} >= 0.88 produces sharp cusps. Reduce eccentricity or increase R_p.",
                         curvature_k1
                     ),
-                });
+                ));
             } else if curvature_k1 >= 0.72 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "High cycloidal pressure angle".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::CycloidHighPressureAngle,
+                    "High cycloidal pressure angle",
+                    format!(
                         "Curvature factor e*Z/Rp = {:.2} (recommended < 0.72 for smooth roller contact).",
                         curvature_k1
                     ),
-                });
+                ));
             }
             if roller_clr <= 0.3 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Outer ring rollers collide".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::OuterRingRollersCollide,
+                    "Outer ring rollers collide",
+                    format!(
                         "Clearance between adjacent ring pins is {:.2} mm (need > 0.3 mm).",
                         roller_clr
                     ),
-                });
+                ));
             }
             let min_rho = c.min_profile_curvature_radius_mm();
             let eff_roller_r = c.roller_radius_mm + 0.5 * c.backlash_mm;
             // Aligned with `gearbox.rs::cycloidal_disc_outer_profile` (0.86 * min_rho) so geometry
             // never silently diverges from the outer roller pins without flagging a validation error.
             if eff_roller_r >= min_rho * 0.86 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Roller radius causes cycloid lobe undercutting".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::RollerRadiusUndercut,
+                    "Roller radius causes cycloid lobe undercutting",
+                    format!(
                         "Effective roller radius ({:.2} mm) reaches/exceeds 0.86 * epitrochoid curvature radius ({:.2} mm). Reduce roller radius or eccentricity.",
                         eff_roller_r, min_rho * 0.86
                     ),
-                });
+                ));
             }
             if c.cam_bearing_od_mm - c.input_bore_mm < 3.0 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Eccentric cam wall too thin".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::EccentricCamWallThin,
+                    "Eccentric cam wall too thin",
+                    format!(
                         "Cam bearing OD ({:.1} mm) minus input bore ({:.1} mm) is below 3.0 mm radial allowance.",
                         c.cam_bearing_od_mm, c.input_bore_mm
                     ),
-                });
+                ));
             }
             if hole_inner_r - cam_outer_r < 1.6 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Output holes break into eccentric bore".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::OutputHolesBreakEccentricBore,
+                    "Output holes break into eccentric bore",
+                    format!(
                         "Radial web between cam bore and output pin holes is {:.2} mm (need >= 1.6 mm).",
                         hole_inner_r - cam_outer_r
                     ),
-                });
+                ));
             }
             if lobe_valley_r - hole_outer_r < 1.6 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Output holes break through cycloid lobes".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::OutputHolesBreakLobes,
+                    "Output holes break through cycloid lobes",
+                    format!(
                         "Outer web between output pin holes and lobe roots is {:.2} mm (need >= 1.6 mm).",
                         lobe_valley_r - hole_outer_r
                     ),
-                });
+                ));
             }
             if c.output_pin_count < 3 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Too few output carrier pins".to_string(),
-                    detail: "At least 3 output pins are required to transmit torque.".to_string(),
-                });
+                issues.push(ValidationIssue::error(
+                    IssueKind::TooFewOutputCarrierPins,
+                    "Too few output carrier pins",
+                    "At least 3 output pins are required to transmit torque.",
+                ));
             } else {
                 let hole_chord = c.output_pin_circle_mm
                     * (std::f32::consts::PI / c.output_pin_count as f32).sin();
                 if hole_chord - 2.0 * disc_hole_r < 1.4 {
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Error,
-                        title: "Adjacent output pin holes overlap".to_string(),
-                        detail: format!(
+                    issues.push(ValidationIssue::error(
+                        IssueKind::AdjacentOutputPinHolesOverlap,
+                        "Adjacent output pin holes overlap",
+                        format!(
                             "Web between adjacent output holes is {:.2} mm (need >= 1.4 mm).",
                             hole_chord - 2.0 * disc_hole_r
                         ),
-                    });
+                    ));
                 }
             }
             if c.disc_count == 1 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Single-disc eccentric unbalance".to_string(),
-                    detail: "Using 1 cycloidal disc introduces centrifugal vibration at speed; 2 discs is dynamically balanced."
-                        .to_string(),
-                });
+                issues.push(ValidationIssue::warning(
+                    IssueKind::SingleDiscUnbalance,
+                    "Single-disc eccentric unbalance",
+                    "Using 1 cycloidal disc introduces centrifugal vibration at speed; 2 discs is dynamically balanced.",
+                ));
             }
             if rotor_bell_od > ring_outer_seat + 1.5 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Motor OD wider than pin ring".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::warning(
+                    IssueKind::MotorOdWiderThanPinRing,
+                    "Motor OD wider than pin ring",
+                    format!(
                         "Rotor bell OD ({:.1} mm) exceeds pin housing ID ({:.1} mm); barrel stepped up.",
                         rotor_bell_od, ring_outer_seat
                     ),
-                });
+                ));
             }
 
             (
@@ -641,52 +737,54 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
         let hole_inner_r_eff = 0.5 * c.output_pin_circle_mm - disc_hole_r_eff;
         let cam_outer_r_eff = 0.5 * actual_cam_od + c.eccentricity_mm;
         if hole_inner_r_eff - cam_outer_r_eff < 1.2
-            && !issues.iter().any(|i| i.title.contains("eccentric bore"))
+            && !issues
+                .iter()
+                .any(|i| i.kind == IssueKind::OutputHolesBreakEccentricBore)
         {
-            issues.push(ValidationIssue {
-                severity: IssueSeverity::Error,
-                title: "Output holes break into eccentric bore".to_string(),
-                detail: format!(
+            issues.push(ValidationIssue::error(
+                IssueKind::OutputHolesBreakEccentricBore,
+                "Output holes break into eccentric bore",
+                format!(
                     "Resolved cam bearing OD ({:.1} mm) and Ø{:.1} mm output pins leave only {:.2} mm radial web.",
                     actual_cam_od,
                     actual_pin_d,
                     hole_inner_r_eff - cam_outer_r_eff
                 ),
-            });
+            ));
         }
     }
 
     // Shared + topology-specific stator validations
     if m.stator_id_mm >= m.stator_od_mm - 6.0 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Error,
-            title: "Invalid stator radial geometry".to_string(),
-            detail: "Stator ID must be at least 6 mm smaller than Stator OD.".to_string(),
-        });
+        issues.push(ValidationIssue::error(
+            IssueKind::InvalidStatorRadialGeometry,
+            "Invalid stator radial geometry",
+            "Stator ID must be at least 6 mm smaller than Stator OD.",
+        ));
     }
     let radial_span = 0.5 * (m.stator_od_mm - m.stator_id_mm);
     match &m.stator_topology {
         StatorTopology::SlottedConcentrated { .. } => {
             if !m.slot_count.is_multiple_of(3) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Non-symmetric 3-phase slot count".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::NonSymmetricThreePhaseSlots,
+                    "Non-symmetric 3-phase slot count",
+                    format!(
                         "Slot count {} must be a multiple of 3 for balanced 3-phase windings.",
                         m.slot_count
                     ),
-                });
+                ));
             } else if !is_balanced_3phase_val(m.slot_count, m.pole_pairs) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Unbalanced 3-phase slot/pole combination".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::UnbalancedSlotPoleCombination,
+                    "Unbalanced 3-phase slot/pole combination",
+                    format!(
                         "{} slots / {} poles ({} pole pairs) violates 3-phase symmetry (slots/gcd must be divisible by 3).",
                         m.slot_count,
                         m.pole_pairs * 2,
                         m.pole_pairs
                     ),
-                });
+                ));
             }
         }
         StatorTopology::DistributedWound {
@@ -695,44 +793,43 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             ..
         } => {
             if !m.slot_count.is_multiple_of(3) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Non-symmetric 3-phase slot count".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::NonSymmetricThreePhaseSlots,
+                    "Non-symmetric 3-phase slot count",
+                    format!(
                         "Distributed stator slot count {} must be divisible by 3.",
                         m.slot_count
                     ),
-                });
+                ));
             } else if !is_balanced_3phase_val(m.slot_count, m.pole_pairs) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Unbalanced 3-phase slot/pole combination".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::UnbalancedSlotPoleCombination,
+                    "Unbalanced 3-phase slot/pole combination",
+                    format!(
                         "Distributed {}N{}P combination cannot form balanced 3-phase groups.",
                         m.slot_count,
                         m.pole_pairs * 2
                     ),
-                });
+                ));
             }
             if *coil_pitch_slots < 2 || *coil_pitch_slots > (m.slot_count / 2).max(2) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Invalid distributed coil span".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::InvalidDistributedCoilSpan,
+                    "Invalid distributed coil span",
+                    format!(
                         "Coil pitch {} slots must be in [2, {}] for slot count {}.",
                         coil_pitch_slots,
                         m.slot_count / 2,
                         m.slot_count
                     ),
-                });
+                ));
             }
             if *end_turn_overhang_mm > m.stator_height_mm * 0.9 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Warning,
-                    title: "Long distributed end-turn overhang".to_string(),
-                    detail: "End-turn overhang approaches stack height, adding extra axial length."
-                        .to_string(),
-                });
+                issues.push(ValidationIssue::warning(
+                    IssueKind::LongDistributedEndTurnOverhang,
+                    "Long distributed end-turn overhang",
+                    "End-turn overhang approaches stack height, adding extra axial length.",
+                ));
             }
         }
         StatorTopology::ToroidalWound {
@@ -740,38 +837,38 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             radial_build_mm,
         } => {
             if !m.slot_count.is_multiple_of(3) {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Non-symmetric toroidal phase grouping".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::NonSymmetricToroidalSlots,
+                    "Non-symmetric toroidal phase grouping",
+                    format!(
                         "Toroidal coil count {} must be divisible by 3.",
                         m.slot_count
                     ),
-                });
+                ));
             }
             if yoke_thickness_mm + 2.0 * radial_build_mm > radial_span + 0.2 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Toroidal core + coil build exceeds stator annulus".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::ToroidalBuildExceedsAnnulus,
+                    "Toroidal core + coil build exceeds stator annulus",
+                    format!(
                         "Yoke ({:.1} mm) + 2*wire build ({:.1} mm) exceeds radial annulus ({:.1} mm).",
                         yoke_thickness_mm,
                         2.0 * radial_build_mm,
                         radial_span
                     ),
-                });
+                ));
             }
             let inner_wind_dia = m.effective_inner_bore_mm();
             let shaft_hub_need = design.gearbox.input_bore_mm() + 4.5;
             if inner_wind_dia <= shaft_hub_need {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Toroidal inner turns foul shaft hub".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::ToroidalTurnsFoulShaftHub,
+                    "Toroidal inner turns foul shaft hub",
+                    format!(
                         "Effective winding ID ({:.1} mm) must exceed shaft hub ({:.1} mm).",
                         inner_wind_dia, shaft_hub_need
                     ),
-                });
+                ));
             }
         }
         StatorTopology::Slotless {
@@ -779,14 +876,14 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             ..
         } => {
             if *winding_thickness_mm >= radial_span - 1.5 {
-                issues.push(ValidationIssue {
-                    severity: IssueSeverity::Error,
-                    title: "Slotless winding leaves insufficient back-iron".to_string(),
-                    detail: format!(
+                issues.push(ValidationIssue::error(
+                    IssueKind::SlotlessInsufficientBackIron,
+                    "Slotless winding leaves insufficient back-iron",
+                    format!(
                         "Airgap winding thickness ({:.1} mm) leaves < 1.5 mm back-iron lamination.",
                         winding_thickness_mm
                     ),
-                });
+                ));
             }
         }
     }
@@ -813,131 +910,155 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
 
     // Manufacturing DFM & COTS Catalog Checks
     if !mfg.fabrication_process.is_printed() && !mfg.split_ring_housing {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Error,
-            title: "Blind internal gear teeth cannot be CNC-machined".to_string(),
-            detail: "Enable Split Ring Housing Insert so the ring gear can be wire-EDM cut or broached separately from the motor barrel.".to_string(),
-        });
+        issues.push(ValidationIssue::error(
+            IssueKind::BlindInternalRingTeethCnc,
+            "Blind internal gear teeth cannot be CNC-machined",
+            "Enable Split Ring Housing Insert so the ring gear can be wire-EDM cut or broached separately from the motor barrel.",
+        ));
     }
 
     if h.flange_thickness_mm < cots.housing_bolt.nominal_d_mm * 0.72 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Error,
-            title: "Housing flange too thin for fastener engagement".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::error(
+            IssueKind::HousingFlangeThin,
+            "Housing flange too thin for fastener engagement",
+            format!(
                 "Flange thickness ({:.1} mm) is below safe thread/insert depth for {} screw ({:.1} mm nominal).",
                 h.flange_thickness_mm, cots.housing_bolt.label, cots.housing_bolt.nominal_d_mm
             ),
-        });
+        ));
     } else if h.flange_thickness_mm < cots.housing_bolt.head_height_mm * 0.85 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Shallow counterbore shoulder on flange".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::HousingCounterboreShallow,
+            "Shallow counterbore shoulder on flange",
+            format!(
                 "Flange ({:.1} mm) allows low-profile cap seating for {} (head height {:.1} mm).",
                 h.flange_thickness_mm, cots.housing_bolt.label, cots.housing_bolt.head_height_mm
             ),
-        });
+        ));
     }
 
     let mnt_bolt_pcd_r = 0.5 * housing_od + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.4;
     let endbell_edge_clr =
         0.5 * endbell_od - (mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm);
     if endbell_edge_clr < 0.25 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Error,
-            title: "Rear endbell OD breaks mounting bolt counterbores".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::error(
+            IssueKind::EndbellOdBreaksMountingBolts,
+            "Rear endbell OD breaks mounting bolt counterbores",
+            format!(
                 "Endbell OD ({:.1} mm) is below bolt circle + counterbore minimum ({:.1} mm).",
                 endbell_od,
                 2.0 * (mnt_bolt_pcd_r + 0.5 * cots.housing_bolt.counterbore_dia_mm + 0.65)
             ),
-        });
+        ));
     } else if endbell_edge_clr < 0.60 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Tight mounting flange edge margin on rear endbell".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::EndbellEdgeMarginTight,
+            "Tight mounting flange edge margin on rear endbell",
+            format!(
                 "Rear endbell radial rim outside {} counterbores is only {:.2} mm (recommend >= 0.65 mm).",
                 cots.housing_bolt.label, endbell_edge_clr
             ),
-        });
+        ));
     }
     if cots.main_output_bearing.od_mm > housing_id - 1.2 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Error,
-            title: "Main output bearing OD exceeds housing shoulder".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::error(
+            IssueKind::OutputBearingOdExceedsHousing,
+            "Main output bearing OD exceeds housing shoulder",
+            format!(
                 "{} OD ({:.1} mm) exceeds housing ID ({:.1} mm) minus required retention shoulder.",
                 cots.main_output_bearing.sku, cots.main_output_bearing.od_mm, housing_id
             ),
-        });
+        ));
     }
 
     if cots.rotor_bearing.od_mm > m.effective_inner_bore_mm() - 1.2 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Tight radial clearance for rotor bearing housing".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::RotorBearingRadialClearanceTight,
+            "Tight radial clearance for rotor bearing housing",
+            format!(
                 "Rotor bearing {} OD ({:.1} mm) approaches stator inner bore ({:.1} mm).",
                 cots.rotor_bearing.sku,
                 cots.rotor_bearing.od_mm,
                 m.effective_inner_bore_mm()
             ),
-        });
+        ));
     }
 
     if mfg.fabrication_process == super::params::FabricationProcess::FdmPolymer
         && let GearboxSpec::Planetary(ref g) = design.gearbox
         && g.module_mm < 0.65
     {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Fine gear module for FDM 3D printing".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::FineModuleForFdm,
+            "Fine gear module for FDM 3D printing",
+            format!(
                 "Module {:.2} mm teeth are fragile with a 0.4 mm FDM nozzle; prefer >= 0.75 mm module or SLS/Wire-EDM.",
                 g.module_mm
             ),
-        });
+        ));
     }
 
     if mfg.engineering_mode == EngineeringMode::CotsSnapped {
         match &design.gearbox {
             GearboxSpec::Planetary(g) => {
                 if (g.planet_bore_mm - cots.planet_or_cam_bearing.od_mm).abs() > 0.6 {
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Warning,
-                        title: "Non-catalog planet bearing bore".to_string(),
-                        detail: format!(
+                    issues.push(ValidationIssue::warning(
+                        IssueKind::NonCatalogPlanetBearingBore,
+                        "Non-catalog planet bearing bore",
+                        format!(
                             "Planet bore {:.1} mm deviates from closest catalog bearing {} OD ({:.1} mm); click Snap COTS or Auto-Fix.",
                             g.planet_bore_mm, cots.planet_or_cam_bearing.sku, cots.planet_or_cam_bearing.od_mm
                         ),
-                    });
+                    ));
                 }
             }
             GearboxSpec::Cycloidal(c) => {
                 if (c.cam_bearing_od_mm - cots.planet_or_cam_bearing.od_mm).abs() > 0.6 {
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Warning,
-                        title: "Non-catalog eccentric cam bearing OD".to_string(),
-                        detail: format!(
+                    issues.push(ValidationIssue::warning(
+                        IssueKind::NonCatalogCamBearingOd,
+                        "Non-catalog eccentric cam bearing OD",
+                        format!(
                             "Cam bearing OD {:.1} mm deviates from closest catalog bearing {} ({:.1} mm).",
                             c.cam_bearing_od_mm, cots.planet_or_cam_bearing.sku, cots.planet_or_cam_bearing.od_mm
                         ),
-                    });
+                    ));
                 }
-                let roller_pin = nearest_din6325_pin(c.roller_radius_mm * 2.0);
-                if (c.roller_radius_mm * 2.0 - roller_pin.diameter_mm).abs() > 0.15 {
-                    issues.push(ValidationIssue {
-                        severity: IssueSeverity::Warning,
-                        title: "Non-catalog cycloidal ring roller pin diameter".to_string(),
-                        detail: format!(
-                            "Ring roller diameter {:.2} mm differs from standard DIN 6325 Ø{:.1} mm hardened pin.",
-                            c.roller_radius_mm * 2.0, roller_pin.diameter_mm
+                let roller = nearest_din5402_roller(c.roller_radius_mm * 2.0);
+                if (c.roller_radius_mm * 2.0 - roller.diameter_mm).abs() > 0.15 {
+                    issues.push(ValidationIssue::warning(
+                        IssueKind::NonCatalogCycloidRollerDia,
+                        "Non-catalog cycloidal ring roller diameter",
+                        format!(
+                            "Ring roller diameter {:.2} mm differs from standard DIN 5402 Ø{:.1} mm needle roller.",
+                            c.roller_radius_mm * 2.0, roller.diameter_mm
                         ),
-                    });
+                    ));
+                }
+                if cots.cycloidal_ring_roller_length_mm > c.total_stack_width_mm() + 0.1 {
+                    issues.push(ValidationIssue::warning(
+                        IssueKind::CycloidRollerExceedsStackWidth,
+                        "Cycloidal DIN 5402 roller exceeds stack width",
+                        format!(
+                            "Stocked needle roller length {:.1} mm exceeds cycloidal stack ({:.1} mm).",
+                            cots.cycloidal_ring_roller_length_mm,
+                            c.total_stack_width_mm()
+                        ),
+                    ));
                 }
             }
+        }
+        if (cots.output_lip_seal.bore_mm - cots.main_output_bearing.bore_mm).abs() > 1.0 {
+            issues.push(ValidationIssue::warning(
+                IssueKind::OutputSealBoreMismatch,
+                "Output shaft seal bore differs from bearing bore",
+                format!(
+                    "Lip seal {} ({:.1} mm bore) differs from output bearing {} ({:.1} mm bore).",
+                    cots.output_lip_seal.sku,
+                    cots.output_lip_seal.bore_mm,
+                    cots.main_output_bearing.sku,
+                    cots.main_output_bearing.bore_mm
+                ),
+            ));
         }
     }
 
@@ -956,126 +1077,152 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
             || edm_or_stamp(pm.planet_or_disc)
             || edm_or_stamp(pm.ring_insert)
         {
-            issues.push(ValidationIssue {
-                severity: IssueSeverity::Error,
-                title: "Helical gear cannot be Wire-EDM cut or stamped".to_string(),
-                detail: format!(
+            issues.push(ValidationIssue::error(
+                IssueKind::HelicalGearIncompatibleWith2D,
+                "Helical gear cannot be Wire-EDM cut or stamped",
+                format!(
                     "Helix angle {:.1} deg requires 3D helical path (CNC gear hobbing or 3D Print). Set helix_angle = 0 deg for Wire-EDM/Laser.",
                     g.helix_angle_deg
                 ),
-            });
+            ));
         }
     }
-    for (part_label, method) in [
-        ("Housing Barrel", pm.ring_housing),
-        ("Rotor Bell", pm.rotor_bell),
-        ("Rear Endbell", pm.rear_endbell),
-        ("Output Carrier", pm.planet_carrier),
+    for (part_kind, part_label, method) in [
+        (HousingPartKind::RingHousing, "Housing Barrel", pm.ring_housing),
+        (HousingPartKind::RotorBell, "Rotor Bell", pm.rotor_bell),
+        (HousingPartKind::RearEndbell, "Rear Endbell", pm.rear_endbell),
+        (HousingPartKind::PlanetCarrier, "Output Carrier", pm.planet_carrier),
     ] {
         if method == PartFabMethod::StampedOrLaserSheet {
-            issues.push(ValidationIssue {
-                severity: IssueSeverity::Error,
-                title: format!("{part_label} cannot be stamped from flat sheet"),
-                detail: "Stepped bores, circlip grooves, and flange pockets require CNC Turn/Mill or 3D Printing.".to_string(),
-            });
+            issues.push(ValidationIssue::error(
+                IssueKind::PartCannotBeStamped(part_kind),
+                format!("{part_label} cannot be stamped from flat sheet"),
+                "Stepped bores, circlip grooves, and flange pockets require CNC Turn/Mill or 3D Printing.",
+            ));
         } else if method == PartFabMethod::WireEdm {
-            issues.push(ValidationIssue {
-                severity: IssueSeverity::Warning,
-                title: format!("{part_label} requires multi-stepped pockets beyond 2D Wire-EDM"),
-                detail: "Wire-EDM cuts constant-profile 2D outlines only; use CNC Turn/Mill for bearing bores and circlip grooves.".to_string(),
-            });
+            issues.push(ValidationIssue::warning(
+                IssueKind::PartNeeds3DPocketsBeyondWireEdm(part_kind),
+                format!("{part_label} requires multi-stepped pockets beyond 2D Wire-EDM"),
+                "Wire-EDM cuts constant-profile 2D outlines only; use CNC Turn/Mill for bearing bores and circlip grooves.",
+            ));
         }
     }
     if pm.ring_insert == PartFabMethod::StampedOrLaserSheet && gear_face_total > 6.5 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Ring insert exceeds single-pass sheet stamping thickness".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::RingInsertExceedsStampingThickness,
+            "Ring insert exceeds single-pass sheet stamping thickness",
+            format!(
                 "Gear face ({:.1} mm) > 6.5 mm sheet limit: stamp/laser as stacked shims or switch Ring Insert to Wire-EDM.",
                 gear_face_total
             ),
-        });
+        ));
     }
     let single_plate_thick = match &design.gearbox {
         GearboxSpec::Planetary(g) => g.face_width_mm,
         GearboxSpec::Cycloidal(c) => c.disc_thickness_mm,
     };
     if pm.planet_or_disc == PartFabMethod::StampedOrLaserSheet && single_plate_thick > 6.5 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Gears/discs exceed single-pass sheet stamping thickness".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::GearsExceedStampingThickness,
+            "Gears/discs exceed single-pass sheet stamping thickness",
+            format!(
                 "Single-plate thickness ({:.1} mm) > 6.5 mm sheet limit: switch gears/discs to Wire-EDM.",
                 single_plate_thick
             ),
-        });
+        ));
     }
     if pm.sun_or_cam == PartFabMethod::StampedOrLaserSheet && gear_face_total > 6.5 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Stepped sun/cam shaft exceeds single-pass sheet stamping".to_string(),
-            detail: "Input sun/cam features axial drive hub and gear face > 6.5 mm; switch to Wire-EDM + Turn or CNC Mill-Turn.".to_string(),
-        });
+        issues.push(ValidationIssue::warning(
+            IssueKind::SteppedSunCamExceedsStampingThickness,
+            "Stepped sun/cam shaft exceeds single-pass sheet stamping",
+            "Input sun/cam features axial drive hub and gear face > 6.5 mm; switch to Wire-EDM + Turn or CNC Mill-Turn.",
+        ));
     }
 
     // Coupled Electromagnetics, Magnetic Circuit & Torque Transmission Safety Factors (reusing `emag`)
     if !mfg.motor_source.is_frameless_kit() && emag.actual_copper_fill > 0.62 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Copper slot fill exceeds practical winding limit".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::CopperSlotFillExceeded,
+            "Copper slot fill exceeds practical winding limit",
+            format!(
                 "Computed copper slot fill ({:.0}%) with {}x{}-strand AWG {} exceeds 62% hand/needle winding limit.",
                 emag.actual_copper_fill * 100.0,
                 emag.turns_per_coil,
                 emag.strands_in_hand,
                 emag.wire_spec.awg
             ),
-        });
+        ));
     }
     let tooth_saturation_ok = emag.tooth_flux_b_t <= 1.85
         && emag.stator_yoke_flux_b_t <= 1.85
         && emag.rotor_yoke_flux_b_t <= 1.85;
     if !mfg.motor_source.is_frameless_kit() && emag.rotor_yoke_flux_b_t > 1.85 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Rotor steel flux-return sleeve saturates".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::RotorBackIronSaturates,
+            "Rotor steel flux-return sleeve saturates",
+            format!(
                 "Rotor steel back-iron ({:.1} mm) reaches B_rotor_yoke = {:.2} T (> 1.85 T knee), derating airgap flux.",
                 mfg.rotor_back_iron_thickness_mm, emag.rotor_yoke_flux_b_t
             ),
-        });
+        ));
     }
     if (!tooth_saturation_ok && (emag.tooth_flux_b_t > 1.85 || emag.stator_yoke_flux_b_t > 1.85))
         && mfg.motor_source == super::params::MotorSourceMode::CustomLaminationDxf
     {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Stator tooth/yoke approaches magnetic saturation".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::StatorToothOrYokeSaturates,
+            "Stator tooth/yoke approaches magnetic saturation",
+            format!(
                 "Flux density reaches B_tooth={:.2} T, B_yoke={:.2} T (> 1.85 T knee in M19 silicon steel).",
                 emag.tooth_flux_b_t, emag.stator_yoke_flux_b_t
             ),
-        });
+        ));
     }
     let pole_count = (m.pole_pairs * 2).max(4);
     let pole_pitch_mm = std::f32::consts::TAU
         * (0.5 * m.stator_od_mm + super::cots::BEARINGS_MAGNET_GAP_DEFAULT_MM)
         / pole_count as f32;
-    if mfg.use_standard_block_magnets
-        && !mfg.motor_source.is_frameless_kit()
-        && cots.rotor_block_magnet.width_mm > pole_pitch_mm * 0.94
-    {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Standard N52SH block magnet exceeds pole pitch".to_string(),
-            detail: format!(
-                "{} width ({:.1} mm) is wide for {:.1} mm pole pitch at {} poles.",
-                cots.rotor_block_magnet.sku,
-                cots.rotor_block_magnet.width_mm,
-                pole_pitch_mm,
-                pole_count
-            ),
-        });
+    if mfg.use_standard_block_magnets && !mfg.motor_source.is_frameless_kit() {
+        if cots.rotor_block_magnet.width_mm > pole_pitch_mm * 0.94 {
+            issues.push(ValidationIssue::warning(
+                IssueKind::BlockMagnetExceedsPolePitch,
+                "Standard N52SH block magnet exceeds pole pitch",
+                format!(
+                    "{} width ({:.1} mm) is wide for {:.1} mm pole pitch at {} poles.",
+                    cots.rotor_block_magnet.sku,
+                    cots.rotor_block_magnet.width_mm,
+                    pole_pitch_mm,
+                    pole_count
+                ),
+            ));
+        }
+        let bell_cavity_len = (envelope.z_mag_top - envelope.z_mag_bot).max(1.8);
+        if cots.rotor_block_magnet.length_mm > bell_cavity_len + 0.25 {
+            issues.push(ValidationIssue::warning(
+                IssueKind::BlockMagnetExceedsBellCavity,
+                "Standard N52SH block magnet exceeds rotor bell cavity",
+                format!(
+                    "{} length ({:.1} mm) exceeds axial magnet pocket ({:.1} mm).",
+                    cots.rotor_block_magnet.sku,
+                    cots.rotor_block_magnet.length_mm,
+                    bell_cavity_len
+                ),
+            ));
+        }
+        let bi_t = mfg.rotor_back_iron_thickness_mm.clamp(1.5, 3.2);
+        let bell_ir = (0.5 * dims.rotor_bell_od_mm - bi_t).max(0.5 * m.stator_od_mm + 2.1);
+        if envelope.mag_ir + cots.rotor_block_magnet.thickness_mm > bell_ir + 0.15 {
+            issues.push(ValidationIssue::warning(
+                IssueKind::BlockMagnetExceedsBellWall,
+                "Standard N52SH block magnet thickness exceeds bell wall",
+                format!(
+                    "{} thickness ({:.1} mm) exceeds {:.2} mm radial magnet pocket.",
+                    cots.rotor_block_magnet.sku,
+                    cots.rotor_block_magnet.thickness_mm,
+                    (bell_ir - envelope.mag_ir).max(0.0)
+                ),
+            ));
+        }
     }
 
     // ISO 281 Output Bearing Life (L10h), Overturning Moment S0, Pin Shear/Bearing SF, and Sun Coupler Slip SF
@@ -1205,23 +1352,23 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
     let coupler_slip_sf = (coupler_torque_cap / peak_motor_t).min(99.0);
 
     if bearing_l10h_hours < 400.0 && mfg.engineering_mode == EngineeringMode::CotsSnapped {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Short output bearing fatigue life under cantilever load".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::ShortOutputBearingLife,
+            "Short output bearing fatigue life under cantilever load",
+            format!(
                 "{} L10h={:.0} hrs (static SF {:.2}) at {:.0} mm load arm; consider crossed-roller RA/RB or lower torque.",
                 cots.main_output_bearing.sku,
                 bearing_l10h_hours,
                 moment_safety_factor,
                 mfg.load_moment_arm_mm
             ),
-        });
+        ));
     }
     if pin_shear_sf < 1.25 {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Low carrier/output dowel shear/bearing margin".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::LowOutputPinShearMargin,
+            "Low carrier/output dowel shear/bearing margin",
+            format!(
                 "DIN 6325 Ø{:.1} mm pin SF={:.2} (shear {:.1}, bend {:.1}, bore {:.1}) at {:.1} Nm peak torque (recommend >= 1.5x).",
                 cots.planet_or_output_pin.diameter_mm,
                 pin_shear_sf,
@@ -1230,21 +1377,21 @@ pub fn validate_design(design: &ActuatorDesign) -> ValidationReport {
                 carrier_brg_sf,
                 peak_out_torque
             ),
-        });
+        ));
     }
     if coupler_slip_sf < 1.0 && envelope.coupler_bolt_pcd_r.is_some() {
-        issues.push(ValidationIssue {
-            severity: IssueSeverity::Warning,
-            title: "Low rotor coupler friction clamp margin".to_string(),
-            detail: format!(
+        issues.push(ValidationIssue::warning(
+            IssueKind::LowCouplerFrictionMargin,
+            "Low rotor coupler friction clamp margin",
+            format!(
                 "4x {} coupler friction slip SF={:.2} for {:?} hub at {:.2} Nm peak motor torque (relies on shear dowels).",
                 cots.coupler_screw.label, coupler_slip_sf, design.gear_material, peak_motor_t
             ),
-        });
+        ));
     }
 
     let dfm_ready = !issues.iter().any(|i| i.severity == IssueSeverity::Error);
-    let mass = estimate_mass_breakdown(design, &dims, &cots, &emag);
+    let mass = estimate_mass_breakdown(design, &dims, &envelope, &cots, &emag);
 
     ValidationReport {
         issues,
@@ -1272,6 +1419,7 @@ fn annulus_volume_cm3(od_mm: f32, id_mm: f32, height_mm: f32) -> f32 {
 fn estimate_mass_breakdown(
     design: &ActuatorDesign,
     dims: &DerivedDimensions,
+    envelope: &ActuatorEnvelope,
     cots: &ResolvedCotsBom,
     emag: &super::emag::EmagAnalysis,
 ) -> MassBreakdown {
@@ -1465,19 +1613,34 @@ fn estimate_mass_breakdown(
         );
         let bell_cap_vol = annulus_volume_cm3(dims.rotor_bell_od_mm, bore_in + 6.0, 2.2) * 0.65;
         let bell_mass = bell_steel_vol * 7.85 + bell_cap_vol * 2.81;
-        let magnet_vol = annulus_volume_cm3(
-            m.stator_od_mm + 5.6,
-            m.stator_od_mm + 1.2,
-            m.stator_height_mm,
-        );
-        (st_g, wi_g, bell_mass, magnet_vol * 7.5)
+        let magnets_g = if design.manufacturing.use_standard_block_magnets {
+            cots.rotor_block_magnet.mass_g * (m.pole_pairs.max(2) * 2) as f32
+        } else {
+            let magnet_vol = annulus_volume_cm3(
+                m.stator_od_mm + 5.6,
+                m.stator_od_mm + 1.2,
+                m.stator_height_mm,
+            );
+            magnet_vol * 7.5
+        };
+        (st_g, wi_g, bell_mass, magnets_g)
     };
 
     let bearings_g = cots.bearing_total_mass_g();
+    let ring_bolts = envelope
+        .ring_insert_dowels
+        .map(|(_, _, cnt)| cnt)
+        .unwrap_or(0);
     let fasteners_g = cots.fastener_total_mass_g(
         h.mounting_bolt_count,
         h.output_bolt_count,
-        0,
+        ring_bolts,
+        envelope.coupler_bolt_pcd_r.is_some(),
+        if design.manufacturing.split_ring_housing {
+            2
+        } else {
+            0
+        },
         matches!(design.gearbox, GearboxSpec::Planetary(_)),
     );
 

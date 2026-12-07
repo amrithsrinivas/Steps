@@ -18,9 +18,46 @@ pub enum ButtonTone {
 
 /// Tactile hardware-inspired key button with 1px border and subtle bottom-edge shadow.
 pub fn key_button(ui: &mut Ui, label: &str, tone: ButtonTone, min_size: Vec2) -> Response {
+    draw_key_button(
+        ui,
+        label,
+        tone,
+        min_size,
+        font_sans_medium(12.0),
+        7.2,
+        18.0,
+        28.0,
+    )
+}
+
+/// Compact variant of `key_button` for floating viewport overlays and inline fix choices.
+pub fn compact_key_button(ui: &mut Ui, label: &str, tone: ButtonTone, min_size: Vec2) -> Response {
+    draw_key_button(
+        ui,
+        label,
+        tone,
+        min_size,
+        font_sans_medium(9.5),
+        5.8,
+        12.0,
+        18.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_key_button(
+    ui: &mut Ui,
+    label: &str,
+    tone: ButtonTone,
+    min_size: Vec2,
+    font: egui::FontId,
+    char_w: f32,
+    pad_x: f32,
+    floor_h: f32,
+) -> Response {
     let desired = Vec2::new(
-        min_size.x.max(label.len() as f32 * 7.2 + 18.0),
-        min_size.y.max(28.0),
+        min_size.x.max(label.len() as f32 * char_w + pad_x),
+        min_size.y.max(floor_h),
     );
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
@@ -91,7 +128,7 @@ pub fn key_button(ui: &mut Ui, label: &str, tone: ButtonTone, min_size: Vec2) ->
             draw_rect.center(),
             egui::Align2::CENTER_CENTER,
             label,
-            font_sans_medium(12.0),
+            font,
             text_col,
         );
     }
