@@ -4,7 +4,9 @@ mod assembly;
 mod solids;
 mod writer;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use assembly::export_all_steps;
 pub use assembly::{
-    collect_step_entries, collect_step_entries_with_report, export_all_steps,
-    export_part_step_string, stream_step_entries_with_report,
+    collect_step_entries, collect_step_entries_with_report, export_part_step_string,
+    stream_step_entries_with_report,
 };

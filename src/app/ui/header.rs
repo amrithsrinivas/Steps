@@ -117,8 +117,13 @@ pub(super) fn render_top_header(
                     {
                         begin_export(ExportKind::ThreeMf, studio, io_channel);
                     }
+                    let stl_tip = if cfg!(target_arch = "wasm32") {
+                        "Download print-compensated binary STLs + spec summary (.zip)"
+                    } else {
+                        "Export print-compensated binary STLs"
+                    };
                     if key_button(ui, "STLS", ButtonTone::Neutral, Vec2::new(46.0, 28.0))
-                        .on_hover_text("Export print-compensated binary STLs")
+                        .on_hover_text(stl_tip)
                         .clicked()
                     {
                         begin_export(ExportKind::StlPack, studio, io_channel);

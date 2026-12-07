@@ -18,23 +18,30 @@ pub mod widgets;
 
 use bevy::asset::AssetMetaCheck;
 use bevy::prelude::*;
-use bevy::window::{PresentMode, WindowResizeConstraints};
+use bevy::window::PresentMode;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::window::WindowResizeConstraints;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::winit::WinitSettings;
-use bevy_egui::{
-    EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiStartupSet,
-};
+#[cfg(target_arch = "wasm32")]
+use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiStartupSet};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy_egui::EguiPostUpdateSet;
 
 use io::IoChannel;
-use state::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, StudioState,
-    UiViewportRect,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use state::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use state::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, StudioState, UiViewportRect};
 use theme::install_fonts_and_theme;
 use ui::studio_ui_system;
+#[cfg(not(target_arch = "wasm32"))]
+use viewport::{enforce_landscape_window_constraints, manage_power_mode};
+#[cfg(target_arch = "wasm32")]
+use viewport::{check_web_render_pipelines_ready, notify_web_loading_complete};
 use viewport::{
-    draw_reference_grid, enforce_landscape_window_constraints, hover_part_picking_system,
-    manage_power_mode, orbit_camera_system, rebuild_assembly_meshes, setup_scene,
-    step_simulation_and_animate, sync_material_overrides,
+    draw_reference_grid, hover_part_picking_system, orbit_camera_system, rebuild_assembly_meshes,
+    setup_scene, step_simulation_and_animate, sync_material_overrides,
 };
 
 fn configure_egui_theme_startup(
@@ -48,12 +55,39 @@ fn configure_egui_theme_startup(
 }
 
 pub fn run() {
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
+
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut primary_window = Window {
+        title: "STEPS: The Actuator Design Studio".to_string(),
+        resolution: (DEFAULT_WINDOW_WIDTH as u32, DEFAULT_WINDOW_HEIGHT as u32).into(),
+        present_mode: PresentMode::AutoVsync,
+        fit_canvas_to_parent: cfg!(target_arch = "wasm32"),
+        canvas: if cfg!(target_arch = "wasm32") {
+            Some("#steps-canvas".to_string())
+        } else {
+            None
+        },
+        ..default()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        primary_window.resize_constraints = WindowResizeConstraints {
+            min_width: MIN_WINDOW_WIDTH,
+            min_height: MIN_WINDOW_HEIGHT,
+            ..default()
+        };
+    }
+
     let mut app = App::new();
     app
         // Warm Chalk #F4F3EE background matching the Teenage Engineering instrument canvas
-        .insert_resource(ClearColor(Color::srgb(0.957, 0.953, 0.933)))
-        .insert_resource(WinitSettings::desktop_app())
-        .init_resource::<StudioState>()
+        .insert_resource(ClearColor(Color::srgb(0.957, 0.953, 0.933)));
+    #[cfg(not(target_arch = "wasm32"))]
+    app.insert_resource(WinitSettings::desktop_app());
+
+    app.init_resource::<StudioState>()
         .init_resource::<UiViewportRect>()
         .init_resource::<IoChannel>()
         .add_plugins(
@@ -63,18 +97,7 @@ pub fn run() {
                     ..default()
                 })
                 .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "STEPS: The Actuator Design Studio".to_string(),
-                        resolution: (DEFAULT_WINDOW_WIDTH as u32, DEFAULT_WINDOW_HEIGHT as u32)
-                            .into(),
-                        resize_constraints: WindowResizeConstraints {
-                            min_width: MIN_WINDOW_WIDTH,
-                            min_height: MIN_WINDOW_HEIGHT,
-                            ..default()
-                        },
-                        present_mode: PresentMode::AutoVsync,
-                        ..default()
-                    }),
+                    primary_window: Some(primary_window),
                     ..default()
                 }),
         )
@@ -89,7 +112,6 @@ pub fn run() {
         .add_systems(
             Update,
             (
-                enforce_landscape_window_constraints,
                 rebuild_assembly_meshes,
                 sync_material_overrides,
                 step_simulation_and_animate,
@@ -98,10 +120,26 @@ pub fn run() {
                 draw_reference_grid,
             )
                 .chain(),
-        )
-        .add_systems(
-            PostUpdate,
-            manage_power_mode.after(EguiPostUpdateSet::EndPass),
-        )
-        .run();
+        );
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_systems(
+        Update,
+        enforce_landscape_window_constraints.before(rebuild_assembly_meshes),
+    )
+    .add_systems(
+        PostUpdate,
+        manage_power_mode.after(EguiPostUpdateSet::EndPass),
+    );
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.add_systems(PostUpdate, notify_web_loading_complete);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                check_web_render_pipelines_ready.in_set(RenderSystems::Render),
+            );
+        }
+    }
+
+    app.run();
 }

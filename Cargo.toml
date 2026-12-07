@@ -19,6 +19,12 @@ threemf = "0.8.1"
 wgpu-types = "29.0.3"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { version = "0.19.1", default-features = false, features = ["web", "webgpu"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+console_error_panic_hook = "0.1"
+wasm-bindgen = "0.2"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

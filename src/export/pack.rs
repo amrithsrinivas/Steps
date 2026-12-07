@@ -1,8 +1,12 @@
 //! Streaming Manufacturing Pack `.zip` exporter reusing a single `ValidationReport`
 //! and writing directly to disk (`BufWriter<File>`) with `Stored` compression for `.3mf`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
-use std::io::{BufWriter, Cursor, Seek, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::BufWriter;
+use std::io::{Cursor, Seek, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use zip::write::SimpleFileOptions;
@@ -128,19 +132,29 @@ fn write_manufacturing_pack_to_zip<W: Write + Seek>(
         .map_err(|e| format!("Failed to finalize manufacturing ZIP: {e}"))
 }
 
+/// Bundle a complete manufacturing package into in-memory `.zip` bytes (reusing a precomputed `ValidationReport`).
+pub fn export_manufacturing_pack_zip_bytes_with_report(
+    design: &ActuatorDesign,
+    asm: &GeneratedAssembly,
+    report: &ValidationReport,
+) -> Result<Vec<u8>, String> {
+    let cursor = Cursor::new(Vec::with_capacity(512 * 1024));
+    let finished = write_manufacturing_pack_to_zip(cursor, design, asm, report)?;
+    Ok(finished.into_inner())
+}
+
 /// Bundle a complete manufacturing package into in-memory `.zip` bytes (for tests / web).
 pub fn export_manufacturing_pack_zip_bytes(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,
 ) -> Result<Vec<u8>, String> {
     let report = validate_design(design);
-    let cursor = Cursor::new(Vec::with_capacity(512 * 1024));
-    let finished = write_manufacturing_pack_to_zip(cursor, design, asm, &report)?;
-    Ok(finished.into_inner())
+    export_manufacturing_pack_zip_bytes_with_report(design, asm, &report)
 }
 
 /// Stream a complete Manufacturing Pack `.zip` archive directly to disk via `BufWriter<File>`,
 /// reusing a single `ValidationReport` (eliminating 10× redundant validation and peak ZIP RAM spikes).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_manufacturing_pack_zip(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,
@@ -151,6 +165,7 @@ pub fn export_manufacturing_pack_zip(
 }
 
 /// Stream a Manufacturing Pack `.zip` archive directly to disk reusing a precomputed `ValidationReport`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_manufacturing_pack_zip_with_report(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,

@@ -1,20 +1,21 @@
 //! Simulation stepping, kinematic animation, orbit camera, reference grid, and power management.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::geometry::PartRole;
 use crate::sim::motor_angle_for_output_angle;
 
 use super::super::material::ActuatorSectionMaterial;
-use super::super::state::{
-    CameraRig, MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PartInstance,
-    StudioState, UiViewportRect, WorldCamera,
-};
+use super::super::state::{CameraRig, PartInstance, StudioState, UiViewportRect, WorldCamera};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::state::{MIN_LANDSCAPE_ASPECT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 
 pub fn step_simulation_and_animate(
     time: Res<Time>,
@@ -317,6 +318,7 @@ pub fn draw_reference_grid(mut gizmos: Gizmos, studio: Res<StudioState>) {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn enforce_landscape_window_constraints(mut window: Single<&mut Window, With<PrimaryWindow>>) {
     let required_min_w = MIN_WINDOW_WIDTH.max(window.height() * MIN_LANDSCAPE_ASPECT);
     if (window.resize_constraints.min_width - required_min_w).abs() > 0.5
@@ -327,6 +329,7 @@ pub fn enforce_landscape_window_constraints(mut window: Single<&mut Window, With
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn manage_power_mode(
     studio: Res<StudioState>,
     cam_q: Query<&CameraRig, With<WorldCamera>>,

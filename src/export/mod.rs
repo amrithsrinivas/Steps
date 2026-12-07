@@ -15,25 +15,33 @@ pub use bom::{
 };
 pub use drawing_svg::{collect_svg_drawing_entries, collect_svg_drawing_entries_with_report};
 pub use dxf_export::{collect_dxf_entries, encode_dxf_bytes};
+#[cfg(not(target_arch = "wasm32"))]
+pub use pack::{export_manufacturing_pack_zip, export_manufacturing_pack_zip_with_report};
 pub use pack::{
-    export_manufacturing_pack_zip, export_manufacturing_pack_zip_bytes,
-    export_manufacturing_pack_zip_with_report,
+    export_manufacturing_pack_zip_bytes, export_manufacturing_pack_zip_bytes_with_report,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use project::{load_project_json, save_project_json};
 pub use project::{
-    format_spec_markdown, format_spec_markdown_with_report, load_project_json,
-    parse_project_json_bytes, save_project_json, serialize_project_json_bytes,
+    format_spec_markdown, format_spec_markdown_with_report, parse_project_json_bytes,
+    serialize_project_json_bytes,
 };
-pub use step::{
-    collect_step_entries, collect_step_entries_with_report, export_all_steps,
-    export_part_step_string,
-};
-pub use stl::{collect_stl_entries, export_all_stls, export_part_stl};
+#[cfg(not(target_arch = "wasm32"))]
+pub use step::export_all_steps;
+pub use step::{collect_step_entries, collect_step_entries_with_report, export_part_step_string};
+pub use stl::{collect_stl_entries, export_stl_pack_zip_bytes};
+#[cfg(not(target_arch = "wasm32"))]
+pub use stl::{export_all_stls, export_part_stl};
+#[cfg(not(target_arch = "wasm32"))]
 pub use threemf_export::export_assembly_3mf;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
     use std::fs::File;
-    use std::io::{BufReader, Cursor};
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::io::BufReader;
+    use std::io::Cursor;
 
     use super::*;
     use crate::design::{DesignPreset, FabricationProcess, GearboxKind};
@@ -103,6 +111,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn stl_and_3mf_and_json_roundtrip() {
         for preset in [DesignPreset::Qdd36R8, DesignPreset::Qdd36C15] {
@@ -682,5 +691,13 @@ mod tests {
         let corrupt_bytes = serde_json::to_vec(&corrupt).unwrap();
         let cleaned = parse_project_json_bytes(&corrupt_bytes).unwrap();
         assert!(cleaned.motor.bus_voltage_v <= 120.0);
+
+        // 6. Web-friendly in-memory STL ZIP pack contains all STL entries + SPEC_SUMMARY.md
+        let rep_hyb = crate::design::validate_design(&hyb);
+        let (stl_cnt, stl_zip) = export_stl_pack_zip_bytes(&hyb, &hyb_asm, &rep_hyb).unwrap();
+        assert!(stl_cnt >= 8);
+        let mut stl_arch = zip::ZipArchive::new(Cursor::new(stl_zip)).unwrap();
+        assert!(stl_arch.by_name("full_assembly.stl").is_ok());
+        assert!(stl_arch.by_name("SPEC_SUMMARY.md").is_ok());
     }
 }

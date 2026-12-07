@@ -1,5 +1,6 @@
 //! Per-part and full multi-body assembly STEP AP214 export orchestration.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use crate::design::{ActuatorDesign, GearboxSpec, ValidationReport, validate_design};
@@ -509,6 +510,7 @@ fn build_assembly_step_string(
     writer.finish()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_all_steps(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,

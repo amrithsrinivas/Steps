@@ -9,9 +9,10 @@ mod animate;
 mod picking;
 mod scene;
 
-pub use animate::{
-    draw_reference_grid, enforce_landscape_window_constraints, manage_power_mode,
-    orbit_camera_system, step_simulation_and_animate,
-};
+pub use animate::{draw_reference_grid, orbit_camera_system, step_simulation_and_animate};
+#[cfg(not(target_arch = "wasm32"))]
+pub use animate::{enforce_landscape_window_constraints, manage_power_mode};
 pub use picking::{PickCacheKey, hover_part_picking_system, viewport_cursor_world_ray};
 pub use scene::{rebuild_assembly_meshes, setup_scene, sync_material_overrides};
+#[cfg(target_arch = "wasm32")]
+pub use scene::{check_web_render_pipelines_ready, notify_web_loading_complete};

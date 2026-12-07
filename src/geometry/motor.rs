@@ -295,17 +295,17 @@ pub fn rotor_keep_hub_radius_mm(design: &ActuatorDesign, cots: &ResolvedCotsBom)
     let shaft_sh_r = (shaft_brg_r + cots.rotor_bearing.shoulder_min_radial_mm)
         .min(0.5 * cots.rotor_bearing.od_mm - 0.8)
         .max(shaft_brg_r + 0.45);
-    let min_brg_hub = (0.5 * cots.rotor_bearing.od_mm).max(shaft_sh_r) + 1.4;
+    let min_brg_hub = (0.5 * cots.rotor_bearing.od_mm).max(shaft_sh_r) + 3.4;
     let coupler_outer = match rotor_coupler_layout(design, cots) {
         Some((cr, sr, pr)) => {
             cr + sr
                 .max(pr)
                 .max(0.5 * cots.coupler_screw.head_dia_mm)
-                + 1.4
+                + 3.4
         }
         None => min_brg_hub,
     };
-    coupler_outer.max(min_brg_hub).min(mag_ir - 1.2)
+    coupler_outer.max(min_brg_hub).min(mag_ir - 1.5)
 }
 
 /// Build the BLDC stator lamination core (+ insulating bobbin SubMesh), multi-layer copper windings,

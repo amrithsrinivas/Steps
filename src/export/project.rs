@@ -1,6 +1,7 @@
 //! Versioned `.steps.json` project serialization (with legacy unversioned fallback and load-time
 //! finite/bounds sanitization) and Markdown specification export.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -169,12 +170,14 @@ pub fn parse_project_json_bytes(bytes: &[u8]) -> Result<ActuatorDesign, String> 
 }
 
 /// Save parametric actuator design to a `.steps.json` file (native desktop).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_project_json(design: &ActuatorDesign, path: &Path) -> Result<(), String> {
     let bytes = serialize_project_json_bytes(design)?;
     std::fs::write(path, bytes).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 /// Load parametric actuator design from a `.steps.json` file (native desktop).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_project_json(path: &Path) -> Result<ActuatorDesign, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;

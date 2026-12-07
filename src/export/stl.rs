@@ -1,14 +1,15 @@
 use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use stl_io::{Normal, Triangle, Vertex};
 
-use crate::design::{ActuatorDesign, PartFabMethod};
+use crate::design::{ActuatorDesign, PartFabMethod, ValidationReport};
 use crate::geometry::{
     GeneratedAssembly, GeneratedPart, PartCadSpec, PartRole, TriMesh, part_fab_method_for_role,
 };
-use crate::sim::{OrbitingElementPose, solve_assembly_kinematics};
+use crate::sim::{OrbitingElementPose, analyze_performance_with_report, solve_assembly_kinematics};
 
 fn to_stl_triangles(mesh: &TriMesh) -> Vec<Triangle> {
     let mut tris = Vec::with_capacity(mesh.indices.len());
@@ -200,13 +201,48 @@ where
     Ok(())
 }
 
+/// Bundle all compensated binary STLs and `SPEC_SUMMARY.md` into an in-memory `.zip` archive (for web/WASM).
+pub fn export_stl_pack_zip_bytes(
+    design: &ActuatorDesign,
+    asm: &GeneratedAssembly,
+    report: &ValidationReport,
+) -> Result<(usize, Vec<u8>), String> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(256 * 1024)));
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut file_count = 0usize;
+    stream_stl_entries(design, asm, |name, bytes| {
+        zip.start_file(name, deflated)
+            .map_err(|e| format!("ZIP STL error: {e}"))?;
+        zip.write_all(bytes)
+            .map_err(|e| format!("ZIP write error: {e}"))?;
+        file_count += 1;
+        Ok(())
+    })?;
+    let perf = analyze_performance_with_report(design, report, 25.0);
+    let spec_md = super::project::format_spec_markdown_with_report(design, report, &perf);
+    zip.start_file("SPEC_SUMMARY.md", deflated)
+        .map_err(|e| format!("ZIP spec error: {e}"))?;
+    zip.write_all(spec_md.as_bytes())
+        .map_err(|e| format!("ZIP write error: {e}"))?;
+    let finished = zip
+        .finish()
+        .map_err(|e| format!("Failed to finalize STL ZIP: {e}"))?;
+    Ok((file_count, finished.into_inner()))
+}
+
 /// Export a single part mesh as a binary STL file (millimeters, Z-up).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_part_stl(part: &GeneratedPart, path: &Path) -> Result<(), String> {
     let bytes = encode_stl_bytes(&part.mesh)?;
     std::fs::write(path, bytes).map_err(|e| format!("Failed to write STL {}: {e}", path.display()))
 }
 
 /// Export all printable parts as individual binary STLs plus an assembled STL into `dir`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_all_stls(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,

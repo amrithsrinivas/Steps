@@ -7,8 +7,13 @@ use bevy::camera::CameraOutputMode;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster};
 use bevy::prelude::*;
+#[cfg(target_arch = "wasm32")]
+use bevy::render::render_resource::PipelineCache;
 use bevy_egui::{EguiGlobalSettings, PrimaryEguiContext};
 use wgpu_types::BlendState;
+
+#[cfg(target_arch = "wasm32")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::design::ActuatorDesign;
 use crate::geometry::{
@@ -617,5 +622,77 @@ pub fn sync_material_overrides(
                 commands.entity(entity).remove::<NotShadowCaster>();
             }
         }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+static WEB_MESHES_BUILT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_arch = "wasm32")]
+static WEB_RENDER_READY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_arch = "wasm32")]
+mod web_bridge {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = "
+        export function steps_set_status(msg) {
+            if (window.__stepsSetStatus) window.__stepsSetStatus(msg);
+        }
+        export function steps_mark_ready() {
+            if (window.__stepsReady) window.__stepsReady();
+        }
+    ")]
+    extern "C" {
+        pub fn steps_set_status(msg: &str);
+        pub fn steps_mark_ready();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn check_web_render_pipelines_ready(
+    cache: Res<PipelineCache>,
+    mut settled_frames: Local<u32>,
+    mut total_frames_after_mesh: Local<u32>,
+) {
+    if !WEB_MESHES_BUILT.load(Ordering::Relaxed) || WEB_RENDER_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    *total_frames_after_mesh += 1;
+    let waiting = cache.waiting_pipelines().next().is_some();
+    let has_any = cache.pipelines().next().is_some();
+    if !waiting && has_any {
+        *settled_frames += 1;
+    } else {
+        *settled_frames = 0;
+    }
+    if *settled_frames >= 3 || *total_frames_after_mesh >= 120 {
+        WEB_RENDER_READY.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn notify_web_loading_complete(
+    studio: Res<StudioState>,
+    cam_q: Query<&Camera, With<WorldCamera>>,
+    mut announced_mesh_phase: Local<bool>,
+    mut finished: Local<bool>,
+) {
+    if *finished {
+        return;
+    }
+    let stage_ready = studio.theme_installed
+        && studio.mesh_rev >= 1
+        && studio.loading_frames == 0
+        && cam_q
+            .single()
+            .is_ok_and(|c| c.is_active && c.viewport.is_some());
+    if stage_ready && !*announced_mesh_phase {
+        *announced_mesh_phase = true;
+        WEB_MESHES_BUILT.store(true, Ordering::Relaxed);
+        web_bridge::steps_set_status("Compiling WebGPU Shaders & PBR Lighting...");
+    }
+    if WEB_RENDER_READY.load(Ordering::Relaxed) {
+        *finished = true;
+        web_bridge::steps_mark_ready();
     }
 }

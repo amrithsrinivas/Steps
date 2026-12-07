@@ -1,4 +1,5 @@
 use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use threemf::model::{
@@ -173,6 +174,7 @@ pub fn export_assembly_3mf_bytes(
 }
 
 /// Export the full actuator assembly as a multi-object 3MF file on disk (native desktop).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export_assembly_3mf(
     design: &ActuatorDesign,
     asm: &GeneratedAssembly,

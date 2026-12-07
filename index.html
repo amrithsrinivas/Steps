@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>STEPS — The Actuator Design Studio</title>
+  <link data-trunk rel="rust" data-wasm-opt="0" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #F4F3EE;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #242424;
+    }
+    #steps-loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #F4F3EE;
+      z-index: 10;
+      opacity: 1;
+      transition: opacity 220ms ease-out;
+    }
+    #steps-loading.is-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .steps-card {
+      width: min(360px, calc(100vw - 48px));
+      background: #FCFBF7;
+      border: 1px solid #D1CFC6;
+      border-radius: 4px;
+      padding: 18px 20px;
+      box-shadow: 0 8px 28px rgba(36, 36, 36, 0.06);
+    }
+    .steps-brand-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 10px;
+    }
+    .steps-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      background: #FF5C28;
+      flex: none;
+    }
+    .steps-title {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.11em;
+      color: #242424;
+    }
+    .steps-track {
+      width: 100%;
+      height: 4px;
+      background: #E5E3DB;
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .steps-bar {
+      width: 42%;
+      height: 100%;
+      background: #FF5C28;
+      border-radius: 2px;
+      animation: steps-slide 1.15s ease-in-out infinite;
+    }
+    @keyframes steps-slide {
+      0%   { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
+    #steps-loading-status {
+      font-size: 11px;
+      color: #6B6B65;
+      letter-spacing: 0.02em;
+    }
+    #steps-canvas {
+      position: relative;
+      z-index: 1;
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      outline: none;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="steps-loading">
+    <div class="steps-card">
+      <div class="steps-brand-row">
+        <div class="steps-dot"></div>
+        <div class="steps-title">STEPS // ACTUATOR STUDIO</div>
+      </div>
+      <div class="steps-track"><div class="steps-bar"></div></div>
+      <div id="steps-loading-status">Loading CAD Kernel &amp; WebGPU...</div>
+    </div>
+  </div>
+  <canvas id="steps-canvas" oncontextmenu="return false;"></canvas>
+  <script>
+    window.__stepsSetStatus = function (msg) {
+      var el = document.getElementById("steps-loading-status");
+      if (el) el.textContent = msg;
+    };
+    window.__stepsReady = function () {
+      var overlay = document.getElementById("steps-loading");
+      if (!overlay || overlay.classList.contains("is-hidden")) return;
+      overlay.classList.add("is-hidden");
+      setTimeout(function () { overlay.style.display = "none"; }, 240);
+    };
+  </script>
+</body>
+</html>
