@@ -155,7 +155,6 @@ pub fn analyze_performance_with_report(
     };
 
     let kt_output = kt_motor * ratio * efficiency;
-    let peak_output_torque_nm = m.peak_current_a * kt_output;
 
     // Exact SVPWM no-load speed: omega_0 = (sqrt(3)/2) * V_bus / K_t == K_v * V_bus * 2*pi/60
     let no_load_motor_rpm = m.kv_rpm_per_v * m.bus_voltage_v;
@@ -194,6 +193,7 @@ pub fn analyze_performance_with_report(
         .min(m.max_motoring_iq_a(0.0, t_curve_cont));
     let cont_output_torque_nm = continuous_rating_current_a * kt_output;
     let t_curve_peak = (0.5 * (ambient_temp_c + t_curve_cont)).min(limit_temp_c);
+    let peak_output_torque_nm = m.peak_current_a.min(m.max_motoring_iq_a(0.0, t_curve_peak)) * kt_output;
     let samples = 48;
     let mut torque_speed_curve = Vec::with_capacity(samples + 1);
     for k in 0..=samples {

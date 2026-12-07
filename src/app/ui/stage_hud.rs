@@ -71,8 +71,31 @@ pub(super) fn render_hero_readout_strip(viewport_ui: &mut Ui, studio: &StudioSta
 pub(super) fn render_stage_overlays(
     ctx: &egui::Context,
     stage_rect: egui::Rect,
-    studio: &StudioState,
+    studio: &mut StudioState,
 ) {
+    if !studio.testbench.playing
+        && studio.reset_transition.is_none()
+        && stage_rect.width() > 140.0
+        && stage_rect.height() > 60.0
+    {
+        egui::Area::new(egui::Id::new("viewport_outline_toggle"))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(stage_rect.max.x - 12.0, stage_rect.min.y + 8.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let outline_tone = if studio.show_outline {
+                    ButtonTone::SelectedDark
+                } else {
+                    ButtonTone::Neutral
+                };
+                if key_button(ui, "OUTLINE", outline_tone, Vec2::new(66.0, 24.0))
+                    .on_hover_text("Toggle component hover outline (info card stays active)")
+                    .clicked()
+                {
+                    studio.show_outline = !studio.show_outline;
+                }
+            });
+    }
     let controls_resp = egui::Area::new(egui::Id::new("viewport_controls_hint"))
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(egui::pos2(stage_rect.min.x + 12.0, stage_rect.max.y - 10.0))

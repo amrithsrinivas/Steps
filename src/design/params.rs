@@ -817,7 +817,13 @@ impl MotorParams {
 
     /// 3-phase Y-connected FOC copper loss `P_cu(T) = 1.5 * I_q^2 * R_ph(T)` [W].
     pub fn copper_loss_w_at_temp(&self, iq_a: f32, temp_c: f32) -> f32 {
-        1.5 * iq_a * iq_a * self.phase_resistance_at_temp_c(temp_c)
+        self.total_copper_loss_w_at_temp(iq_a, 0.0, temp_c)
+    }
+
+    /// Total 3-phase Y-connected FOC copper loss including any d-axis field-weakening current:
+    /// `P_cu(T) = 1.5 * (I_q^2 + I_d^2) * R_ph(T)` [W].
+    pub fn total_copper_loss_w_at_temp(&self, iq_a: f32, id_a: f32, temp_c: f32) -> f32 {
+        1.5 * (iq_a * iq_a + id_a * id_a) * self.phase_resistance_at_temp_c(temp_c)
     }
 
     /// Exact SVPWM voltage-circle q-axis current bounds `[i_min, i_max]` at mechanical speed
@@ -850,6 +856,98 @@ impl MotorParams {
     pub fn max_motoring_iq_a(&self, motor_omega_rad_s: f32, temp_c: f32) -> f32 {
         let (_i_min, i_max) = self.voltage_limited_iq_bounds(motor_omega_rad_s.abs(), temp_c);
         i_max.max(0.0)
+    }
+
+    /// Clamp a commanded `I_q` against the full 2D `(I_d <= 0, I_q)` SVPWM voltage disk
+    /// `(R I_d - X I_q)^2 + (R I_q + X I_d + E)^2 <= V_max^2` and peak stator current circle
+    /// `I_d^2 + I_q^2 <= I_peak^2`, while keeping the `I_d = 0` motoring ceiling (`max_motoring_iq_a`).
+    /// During braking/overspeed (`I_q * omega < 0`), injects minimal demagnetizing `I_d <= 0` so
+    /// synchronous reactance `X` never collapses braking torque. Returns `(iq_actual, id_actual)`.
+    pub fn foc_voltage_current_limit(
+        &self,
+        cmd_iq_a: f32,
+        motor_omega_rad_s: f32,
+        temp_c: f32,
+        i_peak: f32,
+    ) -> (f32, f32) {
+        let i_pk = i_peak.max(0.5);
+        let r = self.phase_resistance_at_temp_c(temp_c).max(1e-4);
+        let l_h = self.phase_inductance_uh.max(0.0) * 1e-6;
+        let sgn = if motor_omega_rad_s >= 0.0 { 1.0 } else { -1.0 };
+        let w = motor_omega_rad_s.abs();
+        let x = (self.pole_pairs.max(1) as f32) * w * l_h;
+        let e = self.ke_v_per_rad_s() * w;
+        let v_max = self.phase_peak_voltage_max();
+
+        let z2 = (r * r + x * x).max(1e-12);
+        let rho = v_max / z2.sqrt();
+        let d0 = -x * e / z2;
+        let q0 = -r * e / z2;
+        let q_cmd = cmd_iq_a * sgn;
+        let q_max_motor = i_pk.min(self.max_motoring_iq_a(w, temp_c));
+
+        let c_dist = d0.hypot(q0);
+        let q_min_brake = if c_dist <= rho {
+            let q_v_bot = q0 - rho;
+            if q_v_bot.abs() <= i_pk && d0.hypot(q_v_bot) <= i_pk {
+                q_v_bot
+            } else {
+                -i_pk
+            }
+        } else if c_dist - rho >= i_pk {
+            // Voltage and peak current disks are disjoint (extreme overspeed): strongest passive braking.
+            let scale = i_pk / c_dist.max(1e-9);
+            return (q0 * scale * sgn, d0 * scale);
+        } else {
+            let mut best_q = 0.0_f32;
+            let mut found = false;
+            let mut consider = |q_cand: f32| {
+                best_q = if found { best_q.min(q_cand) } else { q_cand };
+                found = true;
+            };
+
+            let q_v_bot = q0 - rho;
+            if d0 * d0 + q_v_bot * q_v_bot <= i_pk * i_pk + 1e-6 {
+                consider(q_v_bot);
+            }
+            if d0 * d0 + (-i_pk - q0) * (-i_pk - q0) <= rho * rho + 1e-6 {
+                consider(-i_pk);
+            }
+            let a = (i_pk * i_pk - rho * rho + c_dist * c_dist) / (2.0 * c_dist);
+            let h2 = i_pk * i_pk - a * a;
+            if h2 >= 0.0 {
+                let h = h2.sqrt();
+                let xm = a * d0 / c_dist;
+                let ym = a * q0 / c_dist;
+                for k in [-1.0_f32, 1.0_f32] {
+                    let di = xm + k * h * (-q0 / c_dist);
+                    let qi = ym + k * h * (d0 / c_dist);
+                    if di <= 1e-5 {
+                        consider(qi);
+                    }
+                }
+            }
+            let disc_d0 = rho * rho - d0 * d0;
+            if disc_d0 >= 0.0 {
+                let q_d0 = q0 - disc_d0.sqrt();
+                if q_d0.abs() <= i_pk + 1e-5 {
+                    consider(q_d0);
+                }
+            }
+
+            if found {
+                best_q.clamp(-i_pk, 0.0)
+            } else {
+                (q0 * (i_pk / c_dist.max(1e-9))).clamp(-i_pk, 0.0)
+            }
+        };
+
+        let q = q_cmd.clamp(q_min_brake, q_max_motor);
+        let span2 = (rho * rho - (q - q0) * (q - q0)).max(0.0);
+        let d_needed = (d0 + span2.sqrt()).min(0.0);
+        let max_d_mag = (i_pk * i_pk - q * q).max(0.0).sqrt();
+        let d = d_needed.max(-max_d_mag);
+        (q * sgn, d)
     }
 
     /// Axial envelope height required inside the rotor bell (lamination stack + top/bot overhangs + end clearance).

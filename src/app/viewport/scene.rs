@@ -21,7 +21,8 @@ use crate::geometry::{
 };
 
 use super::super::material::{
-    ActuatorSectionMaterial, SectionCutSpec, build_studio_env_map, make_actuator_material,
+    ActuatorSectionMaterial, OutlineCompositeMaterial, OutlineMaskMaterial, SectionCutSpec,
+    build_studio_env_map, make_actuator_material,
 };
 use super::super::state::{CameraRig, PartInstance, StudioState, WorldCamera};
 
@@ -92,6 +93,9 @@ pub fn setup_scene(
     mut commands: Commands,
     mut egui_global_settings: ResMut<EguiGlobalSettings>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mask_materials: ResMut<Assets<OutlineMaskMaterial>>,
+    mut composite_materials: ResMut<Assets<OutlineCompositeMaterial>>,
 ) {
     egui_global_settings.auto_create_primary_context = false;
 
@@ -151,13 +155,21 @@ pub fn setup_scene(
         cam_tf,
     ));
 
+    super::outline::spawn_outline_rig(
+        &mut commands,
+        &mut images,
+        &mut meshes,
+        &mut mask_materials,
+        &mut composite_materials,
+    );
+
     commands.spawn((
         PrimaryEguiContext,
         Camera2d,
         RenderLayers::none(),
         Msaa::Off,
         Camera {
-            order: 1,
+            order: 2,
             output_mode: CameraOutputMode::Write {
                 blend_state: Some(BlendState::ALPHA_BLENDING),
                 clear_color: ClearColorConfig::None,

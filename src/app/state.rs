@@ -120,6 +120,7 @@ pub struct StudioState {
     pub cutaway: bool,
     pub xray_housing: bool,
     pub show_grid: bool,
+    pub show_outline: bool,
     pub hidden_parts: HashSet<PartRole>,
     /// True when visual material/X-ray state changed (swaps StandardMaterials in place; zero mesh rebuild).
     pub material_dirty: bool,
@@ -171,9 +172,13 @@ impl Default for StudioState {
     fn default() -> Self {
         let design = DesignPreset::Qdd36R8.build();
         let validation = validate_design(&design);
-        let testbench = TestbenchState::default();
+        let mut testbench = TestbenchState::default();
         let performance =
             analyze_performance_with_report(&design, &validation, testbench.ambient_temp_c);
+        testbench.tune_gains_for_design(&validation, &performance);
+        testbench.preview_output_rpm = testbench
+            .preview_output_rpm
+            .clamp(-performance.no_load_output_rpm, performance.no_load_output_rpm);
         Self {
             design,
             active_preset: Some(DesignPreset::Qdd36R8),
@@ -185,6 +190,7 @@ impl Default for StudioState {
             cutaway: false,
             xray_housing: false,
             show_grid: true,
+            show_outline: true,
             hidden_parts: HashSet::new(),
             material_dirty: false,
             mesh_dirty: true,
@@ -220,6 +226,16 @@ impl StudioState {
             &self.validation,
             self.testbench.ambient_temp_c,
         );
+        if self.testbench.auto_tune_gains {
+            self.testbench
+                .tune_gains_for_design(&self.validation, &self.performance);
+        }
+        self.testbench.preview_output_rpm = self.testbench.preview_output_rpm.clamp(
+            -self.performance.no_load_output_rpm,
+            self.performance.no_load_output_rpm,
+        );
+        let max_load = (self.performance.peak_output_torque_nm * 0.95).max(1.0);
+        self.testbench.load_torque_nm = self.testbench.load_torque_nm.clamp(-max_load, max_load);
         self.design_rev = self.design_rev.wrapping_add(1);
     }
 
@@ -236,6 +252,7 @@ impl StudioState {
     }
 
     pub fn begin_smooth_reset(&mut self) {
+        self.testbench.playing = false;
         let pose_now = self.testbench.current_kinematic_pose(&self.design);
         let pose_zero = solve_assembly_kinematics(&self.design, 0.0);
 

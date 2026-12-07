@@ -21,6 +21,7 @@ pub fn step_simulation_and_animate(
     time: Res<Time>,
     mut studio: ResMut<StudioState>,
     mut last_mesh_rev: Local<u64>,
+    mut prev_playing: Local<bool>,
     mut materials: ResMut<Assets<ActuatorSectionMaterial>>,
     mut parts: Query<(
         &PartInstance,
@@ -35,7 +36,9 @@ pub fn step_simulation_and_animate(
     }
 
     let dt = time.delta_secs().min(0.05);
-    let mut update_winding_colors = mesh_just_rebuilt;
+    let playing_changed = *prev_playing != studio.testbench.playing;
+    *prev_playing = studio.testbench.playing;
+    let mut update_winding_colors = mesh_just_rebuilt || playing_changed;
 
     let pose = if let Some(mut tr) = studio.reset_transition.take() {
         update_winding_colors = true;
@@ -89,7 +92,7 @@ pub fn step_simulation_and_animate(
     let explode = studio.explode_factor;
     let drive_amp = (studio.testbench.current_a.abs()
         / studio.design.motor.cont_current_a.max(1.0))
-    .clamp(0.45, 1.0);
+    .clamp(0.0, 1.0);
     let elec_angle = studio.visual_elec_phase;
     // Always lock RotorBell, Balance Collar, mounted coupler hardware, and MagnetPoles 1:1 with SunGear
     // at physical motor speed across Normal, X-Ray, and Cutaway modes.
@@ -155,7 +158,7 @@ pub fn step_simulation_and_animate(
         if tf.as_ref().translation.distance_squared(target_pos) > 1e-10 {
             tf.translation = target_pos;
         }
-        if !tf.as_ref().rotation.abs_diff_eq(target_rot, 1e-5) {
+        if tf.as_ref().rotation.angle_between(target_rot) > 1e-5 {
             tf.rotation = target_rot;
         }
 

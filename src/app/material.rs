@@ -1,17 +1,23 @@
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor,
-    TextureViewDimension,
+    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::shader::ShaderRef;
+use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 use wgpu_types::{Face, TextureDataOrder};
 
 use crate::design::{ActuatorDesign, ResolvedCotsBom};
 
 pub const SECTION_CUT_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("9f4c2a1e-8b3d-4e7a-a125-3c9f7e12d401");
+pub const OUTLINE_MASK_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("4a8e9c12-3f7b-4d6e-9c01-8b2d5f3e7a02");
+pub const OUTLINE_COMPOSITE_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("7c1b3e5d-2a94-4f8c-b310-6d4e2a9f5c03");
 
 /// Shared world-space angular section-cut specification for rotating `RotorBell` components.
 /// Both the GPU WGSL shader (`section_cut.wgsl`) and CPU hover ray picking evaluate this exact rule.
@@ -105,6 +111,90 @@ pub fn register_section_cut_material(app: &mut App) {
         Shader::from_wgsl
     );
     app.add_plugins(MaterialPlugin::<ActuatorSectionMaterial>::default());
+}
+
+/// Unlit white silhouette mask material supporting section-cut world-space clipping.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct OutlineMaskMaterial {
+    #[uniform(0)]
+    pub section_cut: Vec4,
+}
+
+impl Material for OutlineMaskMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(OUTLINE_MASK_SHADER_HANDLE)
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Opaque
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Render front and back faces into the silhouette mask so cutaway interiors remain solid.
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// Packed uniform parameters for the screen-space outline edge-detection composite pass.
+#[derive(ShaderType, Debug, Clone, Copy)]
+pub struct OutlineCompositeUniform {
+    /// `xy` = physical viewport origin (px), `z` = outline radius (px), `w` = unused.
+    pub params: Vec4,
+    /// Linear RGBA outline stroke color.
+    pub color: LinearRgba,
+}
+
+/// Screen-space 2D overlay material that turns a binary silhouette mask into a crisp CAD outline.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct OutlineCompositeMaterial {
+    #[uniform(0)]
+    pub uniform: OutlineCompositeUniform,
+    #[texture(1)]
+    pub mask_texture: Handle<Image>,
+}
+
+impl Material2d for OutlineCompositeMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(OUTLINE_COMPOSITE_SHADER_HANDLE)
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+/// Embed outline shaders and register mask + composite materials for the idle component highlighter.
+pub fn register_outline_materials(app: &mut App) {
+    load_internal_asset!(
+        app,
+        OUTLINE_MASK_SHADER_HANDLE,
+        "outline_mask.wgsl",
+        Shader::from_wgsl
+    );
+    load_internal_asset!(
+        app,
+        OUTLINE_COMPOSITE_SHADER_HANDLE,
+        "outline_composite.wgsl",
+        Shader::from_wgsl
+    );
+    app.add_plugins((
+        MaterialPlugin::<OutlineMaskMaterial>::default(),
+        Material2dPlugin::<OutlineCompositeMaterial>::default(),
+    ));
 }
 
 pub fn make_actuator_material(

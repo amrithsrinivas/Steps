@@ -23,16 +23,27 @@ pub struct TorquePlotCache {
     cont: Vec<PlotPoint>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ScopeChannel {
+    #[default]
+    Speed,
+    Torque,
+    Thermal,
+}
+
 /// Cached decimated `LiveScope` plot series keyed on `(history.len(), latest_sample_time_bits)`
 /// so paused frames perform zero decimation or heap allocations, and live updates reuse buffers in place.
 #[derive(Default)]
 pub struct LiveScopeCache {
     history_len: usize,
     last_sample_time_bits: u64,
+    scope_channel: ScopeChannel,
     target: Vec<PlotPoint>,
     actual: Vec<PlotPoint>,
+    speed: Vec<PlotPoint>,
     torque: Vec<PlotPoint>,
     temp: Vec<PlotPoint>,
+    current: Vec<PlotPoint>,
 }
 
 fn decimate_minmax_into(
@@ -172,7 +183,7 @@ pub(super) fn render_right_panel(
                         ButtonTone::Neutral
                     };
                     if key_button(ui, lbl, tone, Vec2::new(mode_w, 25.0)).clicked() {
-                        studio.testbench.mode = mode;
+                        studio.testbench.set_mode(mode, &studio.performance);
                     }
                 }
             });
@@ -180,15 +191,19 @@ pub(super) fn render_right_panel(
             ui.add_space(gap_v);
             match studio.testbench.mode {
                 TestbenchMode::KinematicPreview => {
-                    param_control(
+                    let max_rpm = studio.performance.no_load_output_rpm.max(5.0);
+                    if param_control(
                         ui,
                         "Command Speed",
                         &mut studio.testbench.preview_output_rpm,
-                        -150.0..=150.0,
+                        -max_rpm..=max_rpm,
                         5.0,
                         "RPM",
                         0,
-                    );
+                    ) {
+                        studio.testbench.preview_output_rpm =
+                            studio.testbench.preview_output_rpm.clamp(-max_rpm, max_rpm);
+                    }
                 }
                 TestbenchMode::StepResponse => {
                     param_control(
@@ -236,6 +251,36 @@ pub(super) fn render_right_panel(
                         "Hz",
                         1,
                     );
+                    let wf = std::f32::consts::TAU * studio.testbench.sine_freq_hz;
+                    let peak_cmd_vel = studio.testbench.sine_amp_deg.to_radians() * wf;
+                    let peak_cmd_rpm = peak_cmd_vel * 60.0 / std::f32::consts::TAU;
+                    let j_tot = (studio.validation.mass.reflected_inertia_kg_m2
+                        + studio.testbench.load_inertia_kg_m2)
+                        .max(1e-4);
+                    let peak_ff_nm = j_tot * peak_cmd_vel * wf;
+                    let over_speed = peak_cmd_rpm > studio.performance.no_load_output_rpm;
+                    let over_torque = peak_ff_nm > studio.performance.peak_output_torque_nm;
+                    let (msg, col) = if over_speed || over_torque {
+                        (
+                            format!(
+                                "Cmd {:.0} RPM / {:.1} Nm exceeds rated {:.0} RPM / {:.1} Nm",
+                                peak_cmd_rpm,
+                                peak_ff_nm,
+                                studio.performance.no_load_output_rpm,
+                                studio.performance.peak_output_torque_nm
+                            ),
+                            palette::SIGNAL_ORANGE_DARK,
+                        )
+                    } else {
+                        (
+                            format!(
+                                "Peak cmd: {peak_cmd_rpm:.0} / {:.0} RPM  |  {peak_ff_nm:.1} Nm",
+                                studio.performance.no_load_output_rpm
+                            ),
+                            palette::GRAPHITE_TEXT,
+                        )
+                    };
+                    ui.label(RichText::new(msg).font(font_mono_regular(10.0)).color(col));
                 }
                 TestbenchMode::TorquePulse => {
                     let max_i = studio.design.motor.peak_current_a;
@@ -251,15 +296,97 @@ pub(super) fn render_right_panel(
                 }
             }
 
+            let max_load_nm = (studio.performance.peak_output_torque_nm * 0.95).max(1.0);
             param_control(
                 ui,
                 "External Load",
                 &mut studio.testbench.load_torque_nm,
-                -20.0..=20.0,
+                -max_load_nm..=max_load_nm,
                 1.0,
                 "Nm",
                 1,
             );
+            if studio.testbench.load_torque_nm.abs() > studio.performance.cont_output_torque_nm {
+                ui.label(
+                    RichText::new(format!(
+                        "Above continuous rating ({:.1} Nm) — speed- & thermal-governed",
+                        studio.performance.cont_output_torque_nm
+                    ))
+                    .font(font_mono_regular(10.0))
+                    .color(palette::SIGNAL_ORANGE_DARK),
+                );
+            }
+            if matches!(
+                studio.testbench.mode,
+                TestbenchMode::StepResponse | TestbenchMode::SineTracking
+            ) {
+                egui::CollapsingHeader::new(
+                    RichText::new("Controller & Load Inertia")
+                        .font(font_sans_medium(11.0))
+                        .color(palette::GRAPHITE_TEXT),
+                )
+                .default_open(false)
+                .show(ui, |ui| {
+                    if param_control(
+                        ui,
+                        "Load Inertia",
+                        &mut studio.testbench.load_inertia_kg_m2,
+                        0.0..=0.25,
+                        0.005,
+                        "kg·m²",
+                        3,
+                    ) && studio.testbench.auto_tune_gains
+                    {
+                        studio
+                            .testbench
+                            .tune_gains_for_design(&studio.validation, &studio.performance);
+                    }
+                    if param_control(
+                        ui,
+                        "Kp",
+                        &mut studio.testbench.kp_nm_per_rad,
+                        1.0..=500.0,
+                        2.0,
+                        "Nm/rad",
+                        1,
+                    ) {
+                        studio.testbench.auto_tune_gains = false;
+                    }
+                    if param_control(
+                        ui,
+                        "Kd",
+                        &mut studio.testbench.kd_nm_per_rad_s,
+                        0.05..=40.0,
+                        0.2,
+                        "Nm·s/rad",
+                        2,
+                    ) {
+                        studio.testbench.auto_tune_gains = false;
+                    }
+                    if param_control(
+                        ui,
+                        "Ki",
+                        &mut studio.testbench.ki_nm_per_rad,
+                        0.0..=200.0,
+                        1.0,
+                        "Nm/rad",
+                        1,
+                    ) {
+                        studio.testbench.auto_tune_gains = false;
+                    }
+                    let auto_tone = if studio.testbench.auto_tune_gains {
+                        ButtonTone::SelectedDark
+                    } else {
+                        ButtonTone::Neutral
+                    };
+                    if key_button(ui, "AUTO GAINS", auto_tone, Vec2::new(96.0, 22.0)).clicked() {
+                        studio.testbench.auto_tune_gains = true;
+                        studio
+                            .testbench
+                            .tune_gains_for_design(&studio.validation, &studio.performance);
+                    }
+                });
+            }
 
             // Compact live thermal threshold meter
             let max_t = studio.design.motor.winding_max_temp_c;
@@ -415,6 +542,12 @@ pub(super) fn render_right_panel(
                         decimate_minmax_into(
                             &studio.testbench.history,
                             120,
+                            |s| s.output_rpm,
+                            &mut scope_cache.speed,
+                        );
+                        decimate_minmax_into(
+                            &studio.testbench.history,
+                            120,
                             |s| s.torque_nm,
                             &mut scope_cache.torque,
                         );
@@ -424,13 +557,17 @@ pub(super) fn render_right_panel(
                             |s| s.temp_c,
                             &mut scope_cache.temp,
                         );
+                        decimate_minmax_into(
+                            &studio.testbench.history,
+                            120,
+                            |s| s.current_a,
+                            &mut scope_cache.current,
+                        );
                     }
                     let target_pts = PlotPoints::from(scope_cache.target.as_slice());
                     let actual_pts = PlotPoints::from(scope_cache.actual.as_slice());
-                    let torque_pts = PlotPoints::from(scope_cache.torque.as_slice());
-                    let temp_pts = PlotPoints::from(scope_cache.temp.as_slice());
 
-                    let scope_h = ((content_h - 22.0) * 0.5).clamp(72.0, 220.0);
+                    let scope_h = ((content_h - 46.0) * 0.5).clamp(68.0, 210.0);
                     egui::Frame::NONE
                         .fill(palette::PAPER_SURFACE)
                         .stroke(Stroke::new(1.0, palette::BORDER))
@@ -455,22 +592,97 @@ pub(super) fn render_right_panel(
                                 });
 
                             ui.add_space(4.0);
-                            Plot::new("te_torque_temp_scope")
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let ch_w = ((avail_w - 24.0) / 3.0).floor().max(54.0);
+                                for (ch, lbl) in [
+                                    (ScopeChannel::Speed, "SPEED"),
+                                    (ScopeChannel::Torque, "TORQUE"),
+                                    (ScopeChannel::Thermal, "TEMP & A"),
+                                ] {
+                                    let tone = if scope_cache.scope_channel == ch {
+                                        ButtonTone::SelectedDark
+                                    } else {
+                                        ButtonTone::Neutral
+                                    };
+                                    if key_button(ui, lbl, tone, Vec2::new(ch_w, 20.0)).clicked() {
+                                        scope_cache.scope_channel = ch;
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+
+                            let (y_lbl, plot_id) = match scope_cache.scope_channel {
+                                ScopeChannel::Speed => ("RPM", "te_speed_scope"),
+                                ScopeChannel::Torque => ("Torque (Nm)", "te_torque_scope"),
+                                ScopeChannel::Thermal => ("C / A", "te_thermal_scope"),
+                            };
+                            Plot::new(plot_id)
                                 .height(scope_h)
                                 .x_axis_label("Time (s)")
-                                .y_axis_label("Nm / C")
+                                .y_axis_label(y_lbl)
                                 .legend(Legend::default())
-                                .show(ui, |plot_ui| {
-                                    plot_ui.line(
-                                        Line::new("Torque (Nm)", torque_pts)
-                                            .color(palette::ELECTRIC_BLUE)
-                                            .width(2.0),
-                                    );
-                                    plot_ui.line(
-                                        Line::new("Temp (C)", temp_pts)
-                                            .color(palette::SIGNAL_RED)
-                                            .width(1.8),
-                                    );
+                                .show(ui, |plot_ui| match scope_cache.scope_channel {
+                                    ScopeChannel::Speed => {
+                                        let speed_pts = PlotPoints::from(scope_cache.speed.as_slice());
+                                        plot_ui.line(
+                                            Line::new("Output RPM", speed_pts)
+                                                .color(palette::ELECTRIC_BLUE)
+                                                .width(2.0),
+                                        );
+                                        if let (Some(first), Some(last)) =
+                                            (scope_cache.speed.first(), scope_cache.speed.last())
+                                        {
+                                            let rated =
+                                                studio.performance.no_load_output_rpm as f64;
+                                            plot_ui.line(
+                                                Line::new(
+                                                    "+Rated",
+                                                    PlotPoints::from(vec![
+                                                        [first.x, rated],
+                                                        [last.x, rated],
+                                                    ]),
+                                                )
+                                                .color(palette::SIGNAL_RED)
+                                                .width(1.2),
+                                            );
+                                            plot_ui.line(
+                                                Line::new(
+                                                    "-Rated",
+                                                    PlotPoints::from(vec![
+                                                        [first.x, -rated],
+                                                        [last.x, -rated],
+                                                    ]),
+                                                )
+                                                .color(palette::SIGNAL_RED)
+                                                .width(1.2),
+                                            );
+                                        }
+                                    }
+                                    ScopeChannel::Torque => {
+                                        let torque_pts =
+                                            PlotPoints::from(scope_cache.torque.as_slice());
+                                        plot_ui.line(
+                                            Line::new("Torque (Nm)", torque_pts)
+                                                .color(palette::ELECTRIC_BLUE)
+                                                .width(2.0),
+                                        );
+                                    }
+                                    ScopeChannel::Thermal => {
+                                        let temp_pts = PlotPoints::from(scope_cache.temp.as_slice());
+                                        let curr_pts =
+                                            PlotPoints::from(scope_cache.current.as_slice());
+                                        plot_ui.line(
+                                            Line::new("Temp (C)", temp_pts)
+                                                .color(palette::SIGNAL_RED)
+                                                .width(1.8),
+                                        );
+                                        plot_ui.line(
+                                            Line::new("Iq (A)", curr_pts)
+                                                .color(palette::SAGE_GREEN_DARK)
+                                                .width(1.8),
+                                        );
+                                    }
                                 });
                         });
                 }

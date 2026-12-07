@@ -5,8 +5,9 @@
 //! `enforce_landscape_window_constraints` -> `rebuild_assembly_meshes` -> `sync_material_overrides`
 //! -> `step_simulation_and_animate` -> `orbit_camera_system` -> `hover_part_picking_system`
 //! -> `draw_reference_grid`.
-//! `manage_power_mode` runs in `PostUpdate` after `EguiPostUpdateSet::EndPass` so UI clicks,
-//! X-ray/material toggles, and slider-release refinements wake `WinitSettings` on the same frame.
+//! `manage_power_mode` and `sync_hover_outline_system` run in `PostUpdate` after
+//! `EguiPostUpdateSet::EndPass` so UI clicks, viewport rect updates, X-ray/material toggles,
+//! hover silhouettes, and slider-release refinements stay in sync on the same frame.
 
 pub mod io;
 pub mod material;
@@ -17,7 +18,9 @@ pub mod viewport;
 pub mod widgets;
 
 use bevy::asset::AssetMetaCheck;
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 use bevy::window::PresentMode;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::window::WindowResizeConstraints;
@@ -25,9 +28,9 @@ use bevy::window::WindowResizeConstraints;
 use bevy::winit::WinitSettings;
 #[cfg(target_arch = "wasm32")]
 use bevy::render::{Render, RenderApp, RenderSystems};
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiStartupSet};
-#[cfg(not(target_arch = "wasm32"))]
-use bevy_egui::EguiPostUpdateSet;
+use bevy_egui::{
+    EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiStartupSet,
+};
 
 use io::IoChannel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,7 +44,7 @@ use viewport::{enforce_landscape_window_constraints, manage_power_mode};
 use viewport::{check_web_render_pipelines_ready, notify_web_loading_complete};
 use viewport::{
     draw_reference_grid, hover_part_picking_system, orbit_camera_system, rebuild_assembly_meshes,
-    setup_scene, step_simulation_and_animate, sync_material_overrides,
+    setup_scene, step_simulation_and_animate, sync_hover_outline_system, sync_material_overrides,
 };
 
 fn configure_egui_theme_startup(
@@ -103,6 +106,7 @@ pub fn run() {
         )
         .add_plugins(EguiPlugin::default());
     material::register_section_cut_material(&mut app);
+    material::register_outline_materials(&mut app);
     app.add_systems(Startup, setup_scene.before(EguiStartupSet::InitContexts))
         .add_systems(
             Startup,
@@ -120,6 +124,13 @@ pub fn run() {
                 draw_reference_grid,
             )
                 .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            sync_hover_outline_system
+                .after(EguiPostUpdateSet::EndPass)
+                .before(CameraUpdateSystems)
+                .before(TransformSystems::Propagate),
         );
     #[cfg(not(target_arch = "wasm32"))]
     app.add_systems(

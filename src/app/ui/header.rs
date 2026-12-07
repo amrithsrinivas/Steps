@@ -6,8 +6,12 @@ use egui::{Color32, RichText, Stroke, Ui, Vec2};
 
 use crate::design::DesignPreset;
 
-use super::super::io::{IoChannel, begin_export, begin_open_project, begin_save_project};
-use super::super::state::{AssemblyBoundsM, CameraRig, ExportKind, StudioState, WorldCamera};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::io::{begin_export, begin_save_project};
+use super::super::io::{IoChannel, begin_open_project};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::state::ExportKind;
+use super::super::state::{AssemblyBoundsM, CameraRig, StudioState, WorldCamera};
 use super::super::theme::{font_mono_semibold, font_sans_bold, font_sans_medium, palette};
 use super::super::widgets::{ButtonTone, key_button};
 use super::UiEditFlags;
@@ -94,39 +98,38 @@ pub(super) fn render_top_header(
                     {
                         begin_open_project(studio, io_channel);
                     }
-                    if key_button(ui, "SAVE", ButtonTone::Neutral, Vec2::new(54.0, 28.0)).clicked()
+                    #[cfg(not(target_arch = "wasm32"))]
                     {
-                        begin_save_project(studio, io_channel);
-                    }
+                        if key_button(ui, "SAVE", ButtonTone::Neutral, Vec2::new(54.0, 28.0))
+                            .clicked()
+                        {
+                            begin_save_project(studio, io_channel);
+                        }
 
-                    ui.add_space(4.0);
-                    if key_button(
-                        ui,
-                        "MFG PACK (.ZIP)",
-                        ButtonTone::PrimaryOrange,
-                        Vec2::new(108.0, 28.0),
-                    )
-                    .on_hover_text("Export complete fabrication package: AP214 STEP, R2010 DXF, Compensated STL, 3MF, COTS BOM CSV, Tolerances CSV, Assembly Guide")
-                    .clicked()
-                    {
-                        begin_export(ExportKind::ManufacturingPack, studio, io_channel);
-                    }
-                    if key_button(ui, "3MF", ButtonTone::Neutral, Vec2::new(42.0, 28.0))
-                        .on_hover_text("Export multi-material 3MF assembly")
+                        ui.add_space(4.0);
+                        if key_button(
+                            ui,
+                            "MFG PACK (.ZIP)",
+                            ButtonTone::PrimaryOrange,
+                            Vec2::new(108.0, 28.0),
+                        )
+                        .on_hover_text("Export complete fabrication package: AP214 STEP, R2010 DXF, Compensated STL, 3MF, COTS BOM CSV, Tolerances CSV, Assembly Guide")
                         .clicked()
-                    {
-                        begin_export(ExportKind::ThreeMf, studio, io_channel);
-                    }
-                    let stl_tip = if cfg!(target_arch = "wasm32") {
-                        "Download print-compensated binary STLs + spec summary (.zip)"
-                    } else {
-                        "Export print-compensated binary STLs"
-                    };
-                    if key_button(ui, "STLS", ButtonTone::Neutral, Vec2::new(46.0, 28.0))
-                        .on_hover_text(stl_tip)
-                        .clicked()
-                    {
-                        begin_export(ExportKind::StlPack, studio, io_channel);
+                        {
+                            begin_export(ExportKind::ManufacturingPack, studio, io_channel);
+                        }
+                        if key_button(ui, "3MF", ButtonTone::Neutral, Vec2::new(42.0, 28.0))
+                            .on_hover_text("Export multi-material 3MF assembly")
+                            .clicked()
+                        {
+                            begin_export(ExportKind::ThreeMf, studio, io_channel);
+                        }
+                        if key_button(ui, "STLS", ButtonTone::Neutral, Vec2::new(46.0, 28.0))
+                            .on_hover_text("Export print-compensated binary STLs")
+                            .clicked()
+                        {
+                            begin_export(ExportKind::StlPack, studio, io_channel);
+                        }
                     }
 
                     ui.add_space(6.0);
